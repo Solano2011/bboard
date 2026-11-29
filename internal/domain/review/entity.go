@@ -12,6 +12,8 @@ type Review struct {
 	MasterProfileID int64
 	AuthorUserID    int64
 	AuthorName      string // Имя автора из users (заполняется при чтении)
+	TaskTitle       string // Название заказа из tasks (заполняется при чтении)
+	TaskCategory    string // Категория заказа из tasks (заполняется при чтении)
 	Rating          int
 	Comment         string
 	CreatedAt       time.Time

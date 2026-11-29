@@ -47,6 +47,8 @@ type reviewResponse struct {
 	MasterProfileID int64     `json:"master_profile_id"`
 	AuthorUserID    int64     `json:"author_user_id"`
 	AuthorName      string    `json:"author_name"`
+	TaskTitle       string    `json:"task_title,omitempty"`
+	TaskCategory    string    `json:"task_category,omitempty"`
 	Rating          int       `json:"rating"`
 	Comment         string    `json:"comment"`
 	CreatedAt       time.Time `json:"created_at"`

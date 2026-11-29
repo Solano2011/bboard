@@ -192,7 +192,12 @@ function renderCabinet(state) {
           <h3>Профиль мастера</h3>
           ${
             p
-              ? `<span class="tag rating-badge">${formatRating(p.rating_avg, p.reviews_count)} • Заказов: ${p.completed_orders_count}</span>`
+              ? `<div class="cabinet-header-actions">
+                   <span class="tag rating-badge">${formatRating(p.rating_avg, p.reviews_count)} • Заказов: ${p.completed_orders_count}</span>
+                   <button class="btn btn-secondary btn-sm" type="button" data-action="open-my-reviews">
+                     Мои отзывы (${Number(p.reviews_count || 0)})
+                   </button>
+                 </div>`
               : `<span class="tag">Не создан</span>`
           }
         </div>
@@ -1225,23 +1230,7 @@ async function openMasterProfileModal(profileId) {
 
     const reviewsHtml = reviews.length
       ? reviews
-          .map(
-            (rev) => `
-          <div class="review-item">
-            <div style="display:flex; justify-content:space-between; margin-bottom:4px; font-size:13px;">
-              <strong>${escapeHtml(rev.author_name || `Заказчик #${rev.author_user_id}`)}</strong>
-              <span class="tag rating-badge">★ ${Number(rev.rating)}/5</span>
-            </div>
-            ${rev.comment ? `<div style="font-size:13px; color:var(--text-secondary); margin-bottom:6px;">${escapeHtml(rev.comment)}</div>` : ""}
-            ${
-              modAccess
-                ? `<button class="btn btn-danger-outline btn-sm" data-action="delete-review" data-review-id="${rev.id}" data-profile-id="${profileId}">
-                     Удалить отзыв
-                   </button>`
-                : ""
-            }
-          </div>`
-          )
+          .map((rev) => renderReviewItem(rev, { showDeleteBtn: modAccess, profileId }))
           .join("")
       : `<p style="font-size:13px; color:var(--text-secondary);">Отзывов пока нет.</p>`;
 
@@ -1272,6 +1261,74 @@ async function openMasterProfileModal(profileId) {
       <h4 style="margin:14px 0 8px;">Отзывы заказчиков (${reviews.length})</h4>
       ${reviewsHtml}
     `
+    );
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function formatReviewDate(rev) {
+  const created = rev?.created_at ? new Date(rev.created_at) : null;
+  const updated = rev?.updated_at ? new Date(rev.updated_at) : null;
+  const hasCreated = Boolean(created && !Number.isNaN(created.getTime()));
+  const hasUpdated = Boolean(updated && !Number.isNaN(updated.getTime()));
+  if (!hasCreated) return "";
+
+  const formatted = created.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const isEdited = hasUpdated && updated.getTime() > created.getTime() + 1000;
+  return isEdited ? `${formatted} (изменён)` : formatted;
+}
+
+function renderReviewItem(rev, { showDeleteBtn = false, profileId = null } = {}) {
+  const authorName = escapeHtml(rev.author_name || `Заказчик #${rev.author_user_id}`);
+  const taskTitle = escapeHtml(rev.task_title || `Заказ #${rev.task_id}`);
+  const categoryLabel = rev.task_category
+    ? CATEGORY_LABELS[rev.task_category] || escapeHtml(rev.task_category)
+    : "";
+  const dateText = formatReviewDate(rev);
+
+  return `
+    <div class="review-item">
+      <div class="review-header">
+        <div>
+          <strong>${authorName}</strong>
+          ${dateText ? `<div class="review-date">${escapeHtml(dateText)}</div>` : ""}
+        </div>
+        <span class="tag rating-badge">★ ${Number(rev.rating)}/5</span>
+      </div>
+      <div class="review-task-meta">
+        ${categoryLabel ? `<span class="tag">${categoryLabel}</span>` : ""}
+        <span>За работу: <span class="review-task-title">${taskTitle}</span></span>
+      </div>
+      ${rev.comment ? `<div style="font-size:13px; color:var(--text-secondary); margin-bottom:${showDeleteBtn ? "8px" : "0"};">${escapeHtml(rev.comment)}</div>` : ""}
+      ${
+        showDeleteBtn
+          ? `<button class="btn btn-danger-outline btn-sm" type="button" data-action="delete-review" data-review-id="${rev.id}" data-profile-id="${escapeHtml(String(profileId || ""))}">
+               Удалить отзыв
+             </button>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+async function openMyReviewsModal() {
+  try {
+    const reviews = await api.getMyReviews();
+    const list = Array.isArray(reviews) ? reviews : [];
+    const reviewsHtml = list.length
+      ? list.map((rev) => renderReviewItem(rev)).join("")
+      : `<p style="font-size:14px; color:var(--text-secondary);">У вас пока нет отзывов.</p>`;
+
+    modal.open(
+      `Мои отзывы (${list.length})`,
+      `<div class="reviews-modal-list">${reviewsHtml}</div>`
     );
   } catch (err) {
     showToast(err.message, "error");
@@ -1465,6 +1522,8 @@ document.addEventListener("click", async (e) => {
     loadData();
   } else if (target.dataset.action === "view-master-profile") {
     openMasterProfileModal(target.dataset.masterProfileId);
+  } else if (target.dataset.action === "open-my-reviews") {
+    openMyReviewsModal();
   } else if (target.dataset.action === "edit-service") {
     const svcId = Number(target.dataset.serviceId);
     const svc = (store.state.myServices || []).find((item) => item.id === svcId);

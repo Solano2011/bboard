@@ -24,7 +24,7 @@ bboard/
 │   ├── usecase/
 │   │   ├── auth/      (tokens.go, send_register_code.go, register.go, send_password_reset_code.go, confirm_password_reset.go, login.go, refresh.go, logout.go)
 │   │   ├── task/      (create_task.go, list_tasks.go, update_task.go, delete_task.go, assign_master.go, mark_completed.go, complete_task.go, cancel_task.go, photo_storage.go, upload_photos.go, delete_photo.go)
-│   │   ├── master/    (upsert_profile.go, get_my_profile.go, get_public_profile.go, delete_my_profile.go, create_service.go, update_service.go, delete_service.go, list_services.go)
+│   │   ├── master/    (upsert_profile.go, get_my_profile.go, get_public_profile.go, list_my_reviews.go, delete_my_profile.go, create_service.go, update_service.go, delete_service.go, list_services.go)
 │   │   ├── bid/       (create_bid.go, list_bids.go)
 │   │   ├── review/    (create_review.go, update_review.go, delete_review.go)
 │   │   └── admin/     (list_users.go, update_user_role.go)
@@ -131,7 +131,7 @@ bboard/
 - **`repository.go`**: интерфейс `Repository` (`Create`, `ListByTaskID`).
 
 ### `internal/domain/review` (Отзывы и рейтинг)
-- **`entity.go`**: сущность `Review` (`TaskID`, `MasterProfileID`, `AuthorUserID`, `Rating 1..5`, `Comment`) с конструктором `NewReview` и методом `Update`.
+- **`entity.go`**: сущность `Review` (`TaskID`, `MasterProfileID`, `AuthorUserID`, `AuthorName`, `TaskTitle`, `TaskCategory`, `Rating 1..5`, `Comment`) с конструктором `NewReview` и методом `Update`.
 - **`errors.go`**: `ErrInvalidTaskID`, `ErrInvalidMasterID`, `ErrInvalidAuthorID`, `ErrReviewNotFound`, `ErrReviewAlreadyExists`, `ErrInvalidRating`, `ErrTaskNotCompleted`, `ErrForbiddenReview`.
 - **`repository.go`**: интерфейс `Repository` (`Create`, `GetByID`, `GetByTaskID`, `GetByTaskIDs`, `ListByMasterProfileID`, `Update`, `Delete`).
 
@@ -152,6 +152,7 @@ bboard/
 - **`upsert_profile.go` (`UpsertProfileUseCase`)**: создание или обновление профиля мастера (с поддержкой `*bool` для `IsContactsPublic` и фоллбэком пустого `DisplayName` на `user.Name`).
 - **`get_my_profile.go` (`GetMyProfileUseCase`)**: возвращает свой профиль и все услуги (включая скрытые).
 - **`get_public_profile.go` (`GetPublicProfileUseCase`)**: возвращает публичный профиль, активные услуги, отзывы и фильтрует контакты на бэкенде при `is_contacts_public == false`.
+- **`list_my_reviews.go` (`ListMyReviewsUseCase`)**: загружает отзывы для профиля мастера текущего пользователя.
 - **`create_service.go`**, **`update_service.go`**, **`delete_service.go`**, **`list_services.go`**: CRUD анкет услуг и публичный каталог.
 
 ### `internal/usecase/bid`
@@ -171,7 +172,7 @@ bboard/
 - **`task_repo.go` (`TaskRepo`)**: `assigned_master_id`, оптимистическая проверка `allowedPrevStatuses` в `Update` и транзакционное завершение `CompleteAndIncrementMasterCounter` с `FOR UPDATE`.
 - **`master_repo.go` (`MasterRepo`)**: CRUD профилей и услуг, блокировка профиля `FOR UPDATE` при создании/активации услуги для соблюдения лимита `3`, маппинг `pgErr.ConstraintName` (`23505` / `23503` / `23514`), проверка совместных заказов `HasSharedTaskWithProfile`.
 - **`bid_repo.go` (`BidRepo`)**: работа с `task_responses` с `JOIN master_profiles`.
-- **`review_repo.go` (`ReviewRepo`)**: CRUD по `master_reviews` с блокировкой профиля `FOR UPDATE` и транзакционным пересчётом `rating_avg` / `reviews_count`, батч-загрузка `GetByTaskIDs` (`ANY($1)`) и пагинация `ListByMasterProfileID`.
+- **`review_repo.go` (`ReviewRepo`)**: CRUD по `master_reviews` с `JOIN users` и `JOIN tasks` (заполнение `AuthorName`, `TaskTitle`, `TaskCategory` через общий `scanReview`), блокировкой профиля `FOR UPDATE` и транзакционным пересчётом `rating_avg` / `reviews_count`, батч-загрузка `GetByTaskIDs` (`ANY($1)`) и пагинация `ListByMasterProfileID`.
 
 ---
 
@@ -181,7 +182,7 @@ bboard/
 - **`router.go` (`NewRouter`)**: публичные маршруты `/health`, `/api/v1/auth/*`, `GET /tasks`, `GET /masters`, `GET /masters/{id}`, `GET /master-services` (с `optAuthMW`), приватные маршруты с `authMW`, админские маршруты `/api/v1/admin/*` с `RequireRole(user.RoleAdmin)` и статика `web/` с `Cache-Control: no-cache`.
 - **`auth_handler.go`**: `POST /auth/register/send-code` и `POST /auth/password-reset/send-code` (`cooldown_seconds`, `retry_after_seconds` при `429`, `502` при ошибке SMTP), `POST /auth/register` (`code`, `password_confirm`, `email_verified_at`), `POST /auth/password-reset/confirm` (`email`, `code`, `new_password`, `new_password_confirm`), `/login`, `/refresh`, `/logout`, `GET /auth/me` (актуальный профиль из БД с полем `role`).
 - **`task_handler.go`**: `POST/GET /tasks`, `PUT/DELETE /tasks/{id}`, `POST /tasks/{id}/assign`, `/mark-completed`, `/complete`, `/cancel`, `POST /tasks/{id}/photos`, `DELETE /tasks/{id}/photos/{photoId}` (multipart-загрузка до 3 фото по 5 МБ, батч-загрузка фото в `List`, раздача `/uploads/` без листинга директорий с `X-Content-Type-Options: nosniff`).
-- **`master_handler.go`**: `GET/PUT/DELETE /api/v1/master-profile/me`, `GET /api/v1/masters/{id}`, `GET /api/v1/master-services` (и alias `/masters`), `POST/PUT/DELETE /api/v1/master-services/{id}`.
+- **`master_handler.go`**: `GET/PUT/DELETE /api/v1/master-profile/me`, `GET /api/v1/master-profile/me/reviews`, `GET /api/v1/masters/{id}`, `GET /api/v1/master-services` (и alias `/masters`), `POST/PUT/DELETE /api/v1/master-services/{id}`.
 - **`bid_handler.go`**: `POST/GET /api/v1/tasks/{id}/bids`.
 - **`review_handler.go`**: `POST /api/v1/tasks/{id}/review`, `PUT/DELETE /api/v1/reviews/{id}`.
 - **`admin_handler.go`**: `GET /api/v1/admin/users`, `PATCH /api/v1/admin/users/{id}/role`.

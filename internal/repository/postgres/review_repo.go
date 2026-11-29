@@ -96,23 +96,23 @@ func (r *ReviewRepo) Create(ctx context.Context, rev *review.Review) error {
 	return nil
 }
 
+const reviewSelectBase = `
+	SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
+	       t.title, t.category, mr.rating, mr.comment, mr.created_at, mr.updated_at
+	FROM master_reviews mr
+	JOIN users u ON u.id = mr.author_user_id
+	JOIN tasks t ON t.id = mr.task_id
+`
+
 func (r *ReviewRepo) GetByID(ctx context.Context, id int64) (*review.Review, error) {
-	query := `
-		SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
-		       mr.rating, mr.comment, mr.created_at, mr.updated_at
-		FROM master_reviews mr
-		JOIN users u ON u.id = mr.author_user_id
+	query := reviewSelectBase + `
 		WHERE mr.id = $1
 	`
 	return r.scanReview(r.pool.QueryRow(ctx, query, id))
 }
 
 func (r *ReviewRepo) GetByTaskID(ctx context.Context, taskID int64) (*review.Review, error) {
-	query := `
-		SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
-		       mr.rating, mr.comment, mr.created_at, mr.updated_at
-		FROM master_reviews mr
-		JOIN users u ON u.id = mr.author_user_id
+	query := reviewSelectBase + `
 		WHERE mr.task_id = $1
 	`
 	return r.scanReview(r.pool.QueryRow(ctx, query, taskID))
@@ -124,11 +124,7 @@ func (r *ReviewRepo) GetByTaskIDs(ctx context.Context, taskIDs []int64) (map[int
 		return result, nil
 	}
 
-	query := `
-		SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
-		       mr.rating, mr.comment, mr.created_at, mr.updated_at
-		FROM master_reviews mr
-		JOIN users u ON u.id = mr.author_user_id
+	query := reviewSelectBase + `
 		WHERE mr.task_id = ANY($1)
 	`
 	rows, err := r.pool.Query(ctx, query, taskIDs)
@@ -138,14 +134,11 @@ func (r *ReviewRepo) GetByTaskIDs(ctx context.Context, taskIDs []int64) (map[int
 	defer rows.Close()
 
 	for rows.Next() {
-		var rev review.Review
-		if err := rows.Scan(
-			&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName,
-			&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
-		); err != nil {
+		rev, err := r.scanReview(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan review row: %w", err)
 		}
-		result[rev.TaskID] = &rev
+		result[rev.TaskID] = rev
 	}
 	return result, rows.Err()
 }
@@ -153,7 +146,7 @@ func (r *ReviewRepo) GetByTaskIDs(ctx context.Context, taskIDs []int64) (map[int
 func (r *ReviewRepo) scanReview(row pgx.Row) (*review.Review, error) {
 	var rev review.Review
 	err := row.Scan(
-		&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName,
+		&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName, &rev.TaskTitle, &rev.TaskCategory,
 		&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
 	)
 	if err != nil {
@@ -173,11 +166,7 @@ func (r *ReviewRepo) ListByMasterProfileID(ctx context.Context, masterProfileID 
 		offset = 0
 	}
 
-	query := `
-		SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
-		       mr.rating, mr.comment, mr.created_at, mr.updated_at
-		FROM master_reviews mr
-		JOIN users u ON u.id = mr.author_user_id
+	query := reviewSelectBase + `
 		WHERE mr.master_profile_id = $1
 		ORDER BY mr.created_at DESC
 		LIMIT $2 OFFSET $3
@@ -190,14 +179,11 @@ func (r *ReviewRepo) ListByMasterProfileID(ctx context.Context, masterProfileID 
 
 	var result []*review.Review
 	for rows.Next() {
-		var rev review.Review
-		if err := rows.Scan(
-			&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName,
-			&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
-		); err != nil {
+		rev, err := r.scanReview(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan review row: %w", err)
 		}
-		result = append(result, &rev)
+		result = append(result, rev)
 	}
 	return result, rows.Err()
 }

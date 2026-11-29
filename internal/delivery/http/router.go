@@ -90,6 +90,7 @@ func NewRouter(
 	// Профили мастеров и анкеты услуг
 	mux.Handle("GET /api/v1/master-profile/me", authMW(http.HandlerFunc(masterHandler.GetMyProfile)))
 	mux.Handle("PUT /api/v1/master-profile/me", authMW(http.HandlerFunc(masterHandler.UpsertMyProfile)))
+	mux.Handle("GET /api/v1/master-profile/me/reviews", authMW(http.HandlerFunc(masterHandler.ListMyReviews)))
 	mux.Handle("DELETE /api/v1/master-profile/me", authMW(http.HandlerFunc(masterHandler.DeleteMyProfile)))
 	mux.Handle("GET /api/v1/masters", optAuthMW(http.HandlerFunc(masterHandler.ListServices)))
 	mux.Handle("GET /api/v1/masters/{id}", optAuthMW(http.HandlerFunc(masterHandler.GetPublicProfile)))

@@ -215,6 +215,10 @@ class HttpClient {
     return this.request("/master-profile/me", { method: "DELETE" });
   }
 
+  getMyReviews({ limit = 50, offset = 0 } = {}) {
+    return this.request("/master-profile/me/reviews", { query: { limit, offset } });
+  }
+
   getPublicMasterProfile(id) {
     return this.request(`/masters/${id}`);
   }

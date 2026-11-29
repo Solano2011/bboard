@@ -19,6 +19,7 @@ type MasterHandler struct {
 	upsertProfileUC    *masterUC.UpsertProfileUseCase
 	getMyProfileUC     *masterUC.GetMyProfileUseCase
 	getPublicProfileUC *masterUC.GetPublicProfileUseCase
+	listMyReviewsUC    *masterUC.ListMyReviewsUseCase
 	deleteMyProfileUC  *masterUC.DeleteMyProfileUseCase
 	createServiceUC    *masterUC.CreateServiceUseCase
 	updateServiceUC    *masterUC.UpdateServiceUseCase
@@ -31,6 +32,7 @@ func NewMasterHandler(
 	upsertProfileUC *masterUC.UpsertProfileUseCase,
 	getMyProfileUC *masterUC.GetMyProfileUseCase,
 	getPublicProfileUC *masterUC.GetPublicProfileUseCase,
+	listMyReviewsUC *masterUC.ListMyReviewsUseCase,
 	deleteMyProfileUC *masterUC.DeleteMyProfileUseCase,
 	createServiceUC *masterUC.CreateServiceUseCase,
 	updateServiceUC *masterUC.UpdateServiceUseCase,
@@ -42,6 +44,7 @@ func NewMasterHandler(
 		upsertProfileUC:    upsertProfileUC,
 		getMyProfileUC:     getMyProfileUC,
 		getPublicProfileUC: getPublicProfileUC,
+		listMyReviewsUC:    listMyReviewsUC,
 		deleteMyProfileUC:  deleteMyProfileUC,
 		createServiceUC:    createServiceUC,
 		updateServiceUC:    updateServiceUC,
@@ -232,6 +235,48 @@ func (h *MasterHandler) GetPublicProfile(w http.ResponseWriter, r *http.Request)
 		Reviews:         reviews,
 		ContactsVisible: out.ContactsVisible,
 	})
+}
+
+// ListMyReviews обрабатывает GET /api/v1/master-profile/me/reviews.
+func (h *MasterHandler) ListMyReviews(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+
+	q := r.URL.Query()
+	limit := 50
+	if raw := q.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > 100 {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid limit query parameter"})
+			return
+		}
+		limit = parsed
+	}
+	offset := 0
+	if raw := q.Get("offset"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid offset query parameter"})
+			return
+		}
+		offset = parsed
+	}
+
+	reviews, err := h.listMyReviewsUC.Execute(r.Context(), userID, limit, offset)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	resp := make([]reviewResponse, 0, len(reviews))
+	for _, rev := range reviews {
+		resp = append(resp, mapReviewToResponse(rev))
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ListServices обрабатывает GET /api/v1/master-services (и alias GET /api/v1/masters).
@@ -425,6 +470,8 @@ func mapReviewToResponse(rev *review.Review) reviewResponse {
 		MasterProfileID: rev.MasterProfileID,
 		AuthorUserID:    rev.AuthorUserID,
 		AuthorName:      rev.AuthorName,
+		TaskTitle:       rev.TaskTitle,
+		TaskCategory:    rev.TaskCategory,
 		Rating:          rev.Rating,
 		Comment:         rev.Comment,
 		CreatedAt:       rev.CreatedAt,
