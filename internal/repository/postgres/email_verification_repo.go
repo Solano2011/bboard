@@ -26,14 +26,19 @@ func NewEmailVerificationRepo(pool *pgxpool.Pool) *EmailVerificationRepo {
 	return &EmailVerificationRepo{pool: pool}
 }
 
-// SaveAndSendCode атомарно проверяет окно повторной отправки, сохраняет новый код и отправляет письмо до коммита.
+// SaveAndSendCode атомарно проверяет окно повторной отправки, сохраняет новый код для purpose и отправляет письмо до коммита.
 func (r *EmailVerificationRepo) SaveAndSendCode(
 	ctx context.Context,
-	email, codeHash string,
+	email string,
+	purpose auth.VerificationPurpose,
+	codeHash string,
 	now, expiresAt time.Time,
 	maxAttempts int,
 	sendFn func() error,
 ) error {
+	if !purpose.IsValid() {
+		return fmt.Errorf("invalid verification purpose %q", purpose)
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	if maxAttempts <= 0 {
 		maxAttempts = auth.MaxVerificationAttempts
@@ -47,16 +52,18 @@ func (r *EmailVerificationRepo) SaveAndSendCode(
 		_ = tx.Rollback(ctx)
 	}()
 
-	// Блокируем email на уровне транзакции, чтобы параллельная первичная отправка не обошла cooldown.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, email); err != nil {
+	// Блокируем пару (email, purpose), чтобы коды регистрации и сброса пароля не конфликтовали друг с другом.
+	lockKey := email + ":" + string(purpose)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
 		return fmt.Errorf("acquire advisory lock for email verification: %w", err)
 	}
 
 	var lastSentAt time.Time
 	err = tx.QueryRow(
 		ctx,
-		`SELECT last_sent_at FROM email_verification_codes WHERE email = $1 FOR UPDATE`,
+		`SELECT last_sent_at FROM email_verification_codes WHERE email = $1 AND purpose = $2 FOR UPDATE`,
 		email,
+		purpose,
 	).Scan(&lastSentAt)
 	if err == nil {
 		codeState := auth.EmailVerificationCode{LastSentAt: lastSentAt}
@@ -69,10 +76,10 @@ func (r *EmailVerificationRepo) SaveAndSendCode(
 
 	upsertQuery := `
 		INSERT INTO email_verification_codes (
-			email, code_hash, expires_at, last_sent_at, attempts, max_attempts, used_at, created_at
+			email, purpose, code_hash, expires_at, last_sent_at, attempts, max_attempts, used_at, created_at
 		)
-		VALUES ($1, $2, $3, $4, 0, $5, NULL, $6)
-		ON CONFLICT (email) DO UPDATE SET
+		VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, $7)
+		ON CONFLICT (email, purpose) DO UPDATE SET
 			code_hash = EXCLUDED.code_hash,
 			expires_at = EXCLUDED.expires_at,
 			last_sent_at = EXCLUDED.last_sent_at,
@@ -80,7 +87,7 @@ func (r *EmailVerificationRepo) SaveAndSendCode(
 			max_attempts = EXCLUDED.max_attempts,
 			used_at = NULL
 	`
-	if _, err := tx.Exec(ctx, upsertQuery, email, codeHash, expiresAt, now, maxAttempts, now); err != nil {
+	if _, err := tx.Exec(ctx, upsertQuery, email, purpose, codeHash, expiresAt, now, maxAttempts, now); err != nil {
 		return fmt.Errorf("upsert verification code: %w", err)
 	}
 
@@ -94,17 +101,102 @@ func (r *EmailVerificationRepo) SaveAndSendCode(
 	return nil
 }
 
-// VerifyCodeAndCreateUser проверяет одноразовый код и создаёт подтверждённого пользователя в одной транзакции.
+// VerifyCodeAndCreateUser проверяет одноразовый код регистрации и создаёт подтверждённого пользователя в одной транзакции.
 func (r *EmailVerificationRepo) VerifyCodeAndCreateUser(
 	ctx context.Context,
 	email, codeHash string,
 	now time.Time,
 	u *user.User,
 ) error {
+	return r.verifyAndConsumeCode(ctx, email, auth.PurposeRegister, codeHash, now, func(tx pgx.Tx) error {
+		if u.Role == "" {
+			u.Role = user.RoleUser
+		}
+		if u.EmailVerifiedAt == nil {
+			verifiedAt := now
+			u.EmailVerifiedAt = &verifiedAt
+		}
+
+		insertUserQuery := `
+			INSERT INTO users (name, email, phone, role, password_hash, email_verified_at, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id
+		`
+		err := tx.QueryRow(
+			ctx,
+			insertUserQuery,
+			u.Name,
+			u.Email,
+			u.Phone,
+			u.Role,
+			u.PasswordHash,
+			u.EmailVerifiedAt,
+			u.CreatedAt,
+			u.UpdatedAt,
+		).Scan(&u.ID)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return user.ErrUserAlreadyExist
+			}
+			return fmt.Errorf("insert verified user into postgres: %w", err)
+		}
+		return nil
+	})
+}
+
+// VerifyCodeAndResetPassword проверяет код сброса пароля, обновляет пароль пользователя и отзывает все refresh-токены.
+func (r *EmailVerificationRepo) VerifyCodeAndResetPassword(
+	ctx context.Context,
+	email, codeHash, newPasswordHash string,
+	now time.Time,
+) error {
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	return r.verifyAndConsumeCode(ctx, normalizedEmail, auth.PurposePasswordReset, codeHash, now, func(tx pgx.Tx) error {
+		var userID int64
+		updateUserQuery := `
+			UPDATE users
+			SET password_hash = $1,
+			    email_verified_at = COALESCE(email_verified_at, $2),
+			    updated_at = $2
+			WHERE email = $3
+			RETURNING id
+		`
+		if err := tx.QueryRow(ctx, updateUserQuery, newPasswordHash, now, normalizedEmail).Scan(&userID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return user.ErrUserNotFound
+			}
+			return fmt.Errorf("update password for user: %w", err)
+		}
+
+		revokeTokensQuery := `
+			UPDATE refresh_tokens
+			SET revoked_at = $1
+			WHERE user_id = $2 AND revoked_at IS NULL
+		`
+		if _, err := tx.Exec(ctx, revokeTokensQuery, now, userID); err != nil {
+			return fmt.Errorf("revoke refresh tokens after password reset: %w", err)
+		}
+		return nil
+	})
+}
+
+func (r *EmailVerificationRepo) verifyAndConsumeCode(
+	ctx context.Context,
+	email string,
+	purpose auth.VerificationPurpose,
+	codeHash string,
+	now time.Time,
+	onVerified func(tx pgx.Tx) error,
+) error {
+	if !purpose.IsValid() {
+		return fmt.Errorf("invalid verification purpose %q", purpose)
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin verify code and create user tx: %w", err)
+		return fmt.Errorf("begin verify code tx: %w", err)
 	}
 	defer func() {
 		_ = tx.Rollback(ctx)
@@ -114,10 +206,10 @@ func (r *EmailVerificationRepo) VerifyCodeAndCreateUser(
 	selectQuery := `
 		SELECT id, code_hash, expires_at, attempts, max_attempts, used_at
 		FROM email_verification_codes
-		WHERE email = $1
+		WHERE email = $1 AND purpose = $2
 		FOR UPDATE
 	`
-	err = tx.QueryRow(ctx, selectQuery, email).Scan(
+	err = tx.QueryRow(ctx, selectQuery, email, purpose).Scan(
 		&rec.ID,
 		&rec.CodeHash,
 		&rec.ExpiresAt,
@@ -160,41 +252,12 @@ func (r *EmailVerificationRepo) VerifyCodeAndCreateUser(
 		return fmt.Errorf("mark verification code used: %w", err)
 	}
 
-	if u.Role == "" {
-		u.Role = user.RoleUser
-	}
-	if u.EmailVerifiedAt == nil {
-		verifiedAt := now
-		u.EmailVerifiedAt = &verifiedAt
-	}
-
-	insertUserQuery := `
-		INSERT INTO users (name, email, phone, role, password_hash, email_verified_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id
-	`
-	err = tx.QueryRow(
-		ctx,
-		insertUserQuery,
-		u.Name,
-		u.Email,
-		u.Phone,
-		u.Role,
-		u.PasswordHash,
-		u.EmailVerifiedAt,
-		u.CreatedAt,
-		u.UpdatedAt,
-	).Scan(&u.ID)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return user.ErrUserAlreadyExist
-		}
-		return fmt.Errorf("insert verified user into postgres: %w", err)
+	if err := onVerified(tx); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit verified user tx: %w", err)
+		return fmt.Errorf("commit verify code tx: %w", err)
 	}
 	return nil
 }

@@ -98,6 +98,8 @@ func main() {
 	// 6. Собираем слой бизнес-сценариев (UseCases)
 	sendRegisterCodeUC := auth.NewSendRegisterCodeUseCase(userRepo, emailVerificationRepo, emailSender, log)
 	registerUC := auth.NewRegisterUseCase(userRepo, emailVerificationRepo, refreshTokenRepo, jwtManager, cfg.RefreshTokenTTL, cfg.AdminEmail, log)
+	sendPasswordResetCodeUC := auth.NewSendPasswordResetCodeUseCase(userRepo, emailVerificationRepo, emailSender, log)
+	confirmPasswordResetUC := auth.NewConfirmPasswordResetUseCase(emailVerificationRepo, log)
 	loginUC := auth.NewLoginUseCase(userRepo, refreshTokenRepo, jwtManager, cfg.RefreshTokenTTL, log)
 	refreshUC := auth.NewRefreshUseCase(userRepo, refreshTokenRepo, jwtManager, cfg.RefreshTokenTTL, log)
 	logoutUC := auth.NewLogoutUseCase(refreshTokenRepo, log)
@@ -133,7 +135,7 @@ func main() {
 	updateUserRoleUC := admin.NewUpdateUserRoleUseCase(userRepo, log)
 
 	// 7. Собираем слой доставки (Delivery / HTTP)
-	authHandler := deliveryHTTP.NewAuthHandler(sendRegisterCodeUC, registerUC, loginUC, refreshUC, logoutUC, userRepo, cfg.RefreshTokenTTL, cfg.IsProd, log)
+	authHandler := deliveryHTTP.NewAuthHandler(sendRegisterCodeUC, registerUC, sendPasswordResetCodeUC, confirmPasswordResetUC, loginUC, refreshUC, logoutUC, userRepo, cfg.RefreshTokenTTL, cfg.IsProd, log)
 	taskHandler := deliveryHTTP.NewTaskHandler(createTaskUC, listTasksUC, updateTaskUC, deleteTaskUC, assignMasterUC, markCompletedUC, completeTaskUC, cancelTaskUC, uploadPhotosUC, deletePhotoUC, taskRepo, masterRepo, reviewRepo, log)
 	masterHandler := deliveryHTTP.NewMasterHandler(upsertProfileUC, getMyProfileUC, getPublicProfileUC, deleteMyProfileUC, createServiceUC, updateServiceUC, deleteServiceUC, listServicesUC, log)
 	bidHandler := deliveryHTTP.NewBidHandler(createBidUC, listBidsUC, log)

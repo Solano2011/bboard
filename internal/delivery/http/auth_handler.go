@@ -21,21 +21,25 @@ const (
 
 // AuthHandler обрабатывает HTTP-запросы, связанные с аутентификацией и регистрацией.
 type AuthHandler struct {
-	sendCodeUC *auth.SendRegisterCodeUseCase
-	registerUC *auth.RegisterUseCase
-	loginUC    *auth.LoginUseCase
-	refreshUC  *auth.RefreshUseCase
-	logoutUC   *auth.LogoutUseCase
-	userRepo   user.Repository
-	refreshTTL time.Duration
-	isProd     bool
-	log        *logrus.Entry
+	sendCodeUC              *auth.SendRegisterCodeUseCase
+	registerUC              *auth.RegisterUseCase
+	sendPasswordResetCodeUC *auth.SendPasswordResetCodeUseCase
+	confirmPasswordResetUC  *auth.ConfirmPasswordResetUseCase
+	loginUC                 *auth.LoginUseCase
+	refreshUC               *auth.RefreshUseCase
+	logoutUC                *auth.LogoutUseCase
+	userRepo                user.Repository
+	refreshTTL              time.Duration
+	isProd                  bool
+	log                     *logrus.Entry
 }
 
 // NewAuthHandler создаёт новый экземпляр HTTP-хэндлера авторизации.
 func NewAuthHandler(
 	sendCodeUC *auth.SendRegisterCodeUseCase,
 	registerUC *auth.RegisterUseCase,
+	sendPasswordResetCodeUC *auth.SendPasswordResetCodeUseCase,
+	confirmPasswordResetUC *auth.ConfirmPasswordResetUseCase,
 	loginUC *auth.LoginUseCase,
 	refreshUC *auth.RefreshUseCase,
 	logoutUC *auth.LogoutUseCase,
@@ -45,20 +49,29 @@ func NewAuthHandler(
 	log *logrus.Logger,
 ) *AuthHandler {
 	return &AuthHandler{
-		sendCodeUC: sendCodeUC,
-		registerUC: registerUC,
-		loginUC:    loginUC,
-		refreshUC:  refreshUC,
-		logoutUC:   logoutUC,
-		userRepo:   userRepo,
-		refreshTTL: refreshTTL,
-		isProd:     isProd,
-		log:        log.WithField("handler", "auth"),
+		sendCodeUC:              sendCodeUC,
+		registerUC:              registerUC,
+		sendPasswordResetCodeUC: sendPasswordResetCodeUC,
+		confirmPasswordResetUC:  confirmPasswordResetUC,
+		loginUC:                 loginUC,
+		refreshUC:               refreshUC,
+		logoutUC:                logoutUC,
+		userRepo:                userRepo,
+		refreshTTL:              refreshTTL,
+		isProd:                  isProd,
+		log:                     log.WithField("handler", "auth"),
 	}
 }
 
-type sendRegisterCodeRequest struct {
+type sendEmailCodeRequest struct {
 	Email string `json:"email"`
+}
+
+type confirmPasswordResetRequest struct {
+	Email              string `json:"email"`
+	Code               string `json:"code"`
+	NewPassword        string `json:"new_password"`
+	NewPasswordConfirm string `json:"new_password_confirm"`
 }
 
 type registerRequest struct {
@@ -99,7 +112,7 @@ type errorResponse struct {
 func (h *AuthHandler) SendRegisterCode(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
-	var req sendRegisterCodeRequest
+	var req sendEmailCodeRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 
@@ -119,6 +132,60 @@ func (h *AuthHandler) SendRegisterCode(w http.ResponseWriter, r *http.Request) {
 		"cooldown_seconds":   int(domainAuth.VerificationResendWindow.Seconds()),
 		"expires_in_seconds": int(domainAuth.VerificationCodeTTL.Seconds()),
 	})
+}
+
+// SendPasswordResetCode обрабатывает POST /api/v1/auth/password-reset/send-code.
+func (h *AuthHandler) SendPasswordResetCode(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req sendEmailCodeRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&req); err != nil {
+		h.log.WithError(err).Warn("failed to decode password-reset send-code request body")
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
+		return
+	}
+
+	if err := h.sendPasswordResetCodeUC.Execute(r.Context(), auth.SendPasswordResetCodeInput{Email: req.Email}); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":             "sent",
+		"cooldown_seconds":   int(domainAuth.VerificationResendWindow.Seconds()),
+		"expires_in_seconds": int(domainAuth.VerificationCodeTTL.Seconds()),
+	})
+}
+
+// ConfirmPasswordReset обрабатывает POST /api/v1/auth/password-reset/confirm.
+func (h *AuthHandler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var req confirmPasswordResetRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&req); err != nil {
+		h.log.WithError(err).Warn("failed to decode password-reset confirm request body")
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
+		return
+	}
+
+	err := h.confirmPasswordResetUC.Execute(r.Context(), auth.ConfirmPasswordResetInput{
+		Email:              req.Email,
+		Code:               req.Code,
+		NewPassword:        req.NewPassword,
+		NewPasswordConfirm: req.NewPasswordConfirm,
+	})
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // Register обрабатывает POST /api/v1/auth/register.
@@ -314,6 +381,9 @@ func (h *AuthHandler) handleDomainError(w http.ResponseWriter, err error) {
 
 	case errors.Is(err, user.ErrUserAlreadyExist):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
+
+	case errors.Is(err, user.ErrUserNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
 
 	case errors.Is(err, user.ErrInvalidCreds),
 		errors.Is(err, domainAuth.ErrInvalidRefreshToken),

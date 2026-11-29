@@ -388,40 +388,7 @@ store.subscribe((state) => {
 });
 
 // --- Modals & Forms ---
-function openLoginModal() {
-  modal.open(
-    "Вход в Bboard",
-    `
-    <form id="loginForm">
-      <div class="form-group">
-        <label>Email</label>
-        <input class="input" type="email" name="email" placeholder="name@example.com" required />
-      </div>
-      <div class="form-group">
-        <label>Пароль</label>
-        <input class="input" type="password" name="password" placeholder="Введите пароль" required />
-      </div>
-      <button class="btn btn-primary" style="width:100%" type="submit">Войти</button>
-    </form>
-  `
-  );
-
-  document.getElementById("loginForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      const res = await api.login(fd.get("email"), fd.get("password"));
-      store.setSession(res.access_token, res.user);
-      modal.close();
-      showToast(`Добро пожаловать, ${res.user.name}!`, "success");
-      loadData();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-}
-
-function formatRegisterError(err) {
+function formatAuthError(err) {
   if (!err) return "Произошла ошибка. Попробуйте ещё раз";
   if (err.status === 429 && err.data?.retry_after_seconds) {
     return `Повторная отправка возможна через ${err.data.retry_after_seconds} сек.`;
@@ -431,11 +398,15 @@ function formatRegisterError(err) {
   if (err.status === 409 || msg.includes("already exists")) {
     return "Пользователь с таким email уже зарегистрирован";
   }
+  if (err.status === 404 || msg.includes("user not found")) {
+    return "Пользователь с таким email не найден";
+  }
   if (err.status === 502 || msg.includes("failed to send verification email")) {
     return "Не удалось отправить письмо. Попробуйте позже";
   }
 
   const messageMap = [
+    ["invalid email or password", "Неверный email или пароль"],
     ["invalid verification code", "Неверный код подтверждения"],
     ["verification code has expired", "Срок действия кода истёк. Запросите новый код"],
     ["verification code not found", "Код не найден. Запросите отправку кода на email"],
@@ -456,11 +427,10 @@ function formatRegisterError(err) {
   return err.message || "Не удалось выполнить запрос";
 }
 
-function openRegisterModal() {
+function setupEmailCodeSender({ emailInput, sendCodeBtn, statusEl, sendRequest, sentHintText }) {
   let cooldownSeconds = 0;
   let timerId = null;
   let isSendingCode = false;
-  let isSubmitting = false;
   let lastSentEmail = "";
 
   const clearTimer = () => {
@@ -469,34 +439,6 @@ function openRegisterModal() {
       timerId = null;
     }
   };
-
-  modal.open(
-    "Регистрация",
-    `
-    <form id="registerForm">
-      <div class="form-group"><label>Имя</label><input class="input" name="name" required /></div>
-      <div class="form-group">
-        <label>Email</label>
-        <div class="email-code-row">
-          <input class="input" type="email" name="email" required />
-          <button class="btn btn-secondary" id="sendRegisterCodeBtn" type="button">Отправить код</button>
-        </div>
-        <div id="registerCodeStatus" class="form-hint"></div>
-      </div>
-      <div class="form-group"><label>Код подтверждения из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
-      <div class="form-group"><label>Пароль (от 8 символов)</label><input class="input" type="password" name="password" minlength="8" required /></div>
-      <div class="form-group"><label>Подтверждение пароля</label><input class="input" type="password" name="password_confirm" minlength="8" required /></div>
-      <button class="btn btn-primary" style="width:100%" type="submit">Создать аккаунт</button>
-    </form>
-  `,
-    { onClose: clearTimer }
-  );
-
-  const form = document.getElementById("registerForm");
-  const emailInput = form.querySelector('input[name="email"]');
-  const sendCodeBtn = document.getElementById("sendRegisterCodeBtn");
-  const statusEl = document.getElementById("registerCodeStatus");
-  const submitBtn = form.querySelector('button[type="submit"]');
 
   const updateSendCodeBtn = () => {
     if (!sendCodeBtn.isConnected) return;
@@ -552,9 +494,9 @@ function openRegisterModal() {
     isSendingCode = true;
     updateSendCodeBtn();
     try {
-      const res = await api.sendRegisterCode(email);
+      const res = await sendRequest(email);
       lastSentEmail = email.toLowerCase();
-      statusEl.textContent = "Код отправлен на указанный email (действует 5 минут).";
+      statusEl.textContent = sentHintText;
       statusEl.className = "form-hint success";
       startCooldown(res.cooldown_seconds || 120);
       showToast("Код подтверждения отправлен на почту", "success");
@@ -563,7 +505,7 @@ function openRegisterModal() {
         lastSentEmail = email.toLowerCase();
         startCooldown(err.data.retry_after_seconds);
       }
-      const friendlyMsg = formatRegisterError(err);
+      const friendlyMsg = formatAuthError(err);
       statusEl.textContent = friendlyMsg;
       statusEl.className = "form-hint error";
       showToast(friendlyMsg, "error");
@@ -572,6 +514,204 @@ function openRegisterModal() {
       updateSendCodeBtn();
     }
   });
+
+  return { clearTimer };
+}
+
+function openLoginModal(initialEmail = "") {
+  let activeClearTimer = null;
+  const clearActiveTimer = () => {
+    if (typeof activeClearTimer === "function") {
+      activeClearTimer();
+      activeClearTimer = null;
+    }
+  };
+
+  const renderLoginView = (emailPrefill = "") => {
+    clearActiveTimer();
+    modal.titleEl.textContent = "Вход в Bboard";
+    modal.bodyEl.innerHTML = `
+      <form id="loginForm">
+        <div class="form-group">
+          <label>Email</label>
+          <input class="input" type="email" name="email" placeholder="name@example.com" value="${escapeHtml(emailPrefill)}" required />
+        </div>
+        <div class="form-group">
+          <label>Пароль</label>
+          <input class="input" type="password" name="password" placeholder="Введите пароль" required />
+        </div>
+        <div class="auth-aux-actions">
+          <button class="btn-link" id="forgotPasswordBtn" type="button">Забыли пароль?</button>
+        </div>
+        <button class="btn btn-primary" style="width:100%" type="submit">Войти</button>
+      </form>
+    `;
+
+    const form = document.getElementById("loginForm");
+    const emailInput = form.querySelector('input[name="email"]');
+    const submitBtn = form.querySelector('button[type="submit"]');
+    let isSubmitting = false;
+
+    document.getElementById("forgotPasswordBtn").addEventListener("click", () => {
+      renderResetPasswordView(emailInput.value.trim());
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      const fd = new FormData(e.target);
+      isSubmitting = true;
+      submitBtn.disabled = true;
+      try {
+        const res = await api.login(fd.get("email"), fd.get("password"));
+        store.setSession(res.access_token, res.user);
+        modal.close();
+        showToast(`Добро пожаловать, ${res.user.name}!`, "success");
+        loadData();
+      } catch (err) {
+        showToast(formatAuthError(err), "error");
+      } finally {
+        isSubmitting = false;
+        if (submitBtn.isConnected) {
+          submitBtn.disabled = false;
+        }
+      }
+    });
+  };
+
+  const renderResetPasswordView = (emailPrefill = "") => {
+    clearActiveTimer();
+    modal.titleEl.textContent = "Восстановление пароля";
+    modal.bodyEl.innerHTML = `
+      <form id="resetPasswordForm">
+        <div class="form-group">
+          <label>Email</label>
+          <div class="email-code-row">
+            <input class="input" type="email" name="email" placeholder="name@example.com" value="${escapeHtml(emailPrefill)}" required />
+            <button class="btn btn-secondary" id="sendResetCodeBtn" type="button">Отправить код</button>
+          </div>
+          <div id="resetCodeStatus" class="form-hint"></div>
+        </div>
+        <div class="form-group"><label>Код подтверждения из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
+        <div class="form-group"><label>Новый пароль (от 8 символов)</label><input class="input" type="password" name="new_password" minlength="8" required /></div>
+        <div class="form-group"><label>Подтверждение нового пароля</label><input class="input" type="password" name="new_password_confirm" minlength="8" required /></div>
+        <div class="auth-stack-actions">
+          <button class="btn btn-primary" style="width:100%" type="submit">Сменить пароль</button>
+          <button class="btn btn-secondary" style="width:100%" id="backToLoginBtn" type="button">Вернуться ко входу</button>
+        </div>
+      </form>
+    `;
+
+    const form = document.getElementById("resetPasswordForm");
+    const emailInput = form.querySelector('input[name="email"]');
+    const sendCodeBtn = document.getElementById("sendResetCodeBtn");
+    const statusEl = document.getElementById("resetCodeStatus");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    let isSubmitting = false;
+
+    const { clearTimer } = setupEmailCodeSender({
+      emailInput,
+      sendCodeBtn,
+      statusEl,
+      sendRequest: (email) => api.sendPasswordResetCode(email),
+      sentHintText: "Если аккаунт с таким email существует, код отправлен на почту (действует 5 минут).",
+    });
+    activeClearTimer = clearTimer;
+
+    document.getElementById("backToLoginBtn").addEventListener("click", () => {
+      clearActiveTimer();
+      renderLoginView(emailInput.value.trim());
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      const fd = new FormData(e.target);
+      const payload = {
+        email: String(fd.get("email") || "").trim(),
+        code: String(fd.get("code") || "").trim(),
+        new_password: String(fd.get("new_password") || ""),
+        new_password_confirm: String(fd.get("new_password_confirm") || ""),
+      };
+      if (!payload.email || !emailInput.checkValidity()) {
+        showToast("Введите корректный email", "error");
+        return;
+      }
+      if (!/^\d{6}$/.test(payload.code)) {
+        showToast("Введите 6-значный код подтверждения", "error");
+        return;
+      }
+      if (payload.new_password.trim().length < 8) {
+        showToast("Пароль должен содержать минимум 8 символов", "error");
+        return;
+      }
+      if (payload.new_password !== payload.new_password_confirm) {
+        showToast("Пароли не совпадают", "error");
+        return;
+      }
+
+      isSubmitting = true;
+      submitBtn.disabled = true;
+      try {
+        await api.confirmPasswordReset(payload);
+        clearActiveTimer();
+        showToast("Пароль успешно изменён! Войдите с новым паролем", "success");
+        renderLoginView(payload.email);
+      } catch (err) {
+        showToast(formatAuthError(err), "error");
+      } finally {
+        isSubmitting = false;
+        if (submitBtn.isConnected) {
+          submitBtn.disabled = false;
+        }
+      }
+    });
+  };
+
+  modal.open("Вход в Bboard", "", { onClose: clearActiveTimer });
+  renderLoginView(initialEmail);
+}
+
+function openRegisterModal() {
+  let activeClearTimer = null;
+  let isSubmitting = false;
+
+  modal.open(
+    "Регистрация",
+    `
+    <form id="registerForm">
+      <div class="form-group"><label>Имя</label><input class="input" name="name" required /></div>
+      <div class="form-group">
+        <label>Email</label>
+        <div class="email-code-row">
+          <input class="input" type="email" name="email" required />
+          <button class="btn btn-secondary" id="sendRegisterCodeBtn" type="button">Отправить код</button>
+        </div>
+        <div id="registerCodeStatus" class="form-hint"></div>
+      </div>
+      <div class="form-group"><label>Код подтверждения из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
+      <div class="form-group"><label>Пароль (от 8 символов)</label><input class="input" type="password" name="password" minlength="8" required /></div>
+      <div class="form-group"><label>Подтверждение пароля</label><input class="input" type="password" name="password_confirm" minlength="8" required /></div>
+      <button class="btn btn-primary" style="width:100%" type="submit">Создать аккаунт</button>
+    </form>
+  `,
+    { onClose: () => activeClearTimer?.() }
+  );
+
+  const form = document.getElementById("registerForm");
+  const emailInput = form.querySelector('input[name="email"]');
+  const sendCodeBtn = document.getElementById("sendRegisterCodeBtn");
+  const statusEl = document.getElementById("registerCodeStatus");
+  const submitBtn = form.querySelector('button[type="submit"]');
+
+  const { clearTimer } = setupEmailCodeSender({
+    emailInput,
+    sendCodeBtn,
+    statusEl,
+    sendRequest: (email) => api.sendRegisterCode(email),
+    sentHintText: "Код отправлен на указанный email (действует 5 минут).",
+  });
+  activeClearTimer = clearTimer;
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -611,7 +751,7 @@ function openRegisterModal() {
       showToast("Аккаунт создан!", "success");
       loadData();
     } catch (err) {
-      showToast(formatRegisterError(err), "error");
+      showToast(formatAuthError(err), "error");
     } finally {
       isSubmitting = false;
       if (submitBtn.isConnected) {

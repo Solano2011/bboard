@@ -31,6 +31,7 @@ class HttpClient {
     return (
       path.startsWith("/auth/login") ||
       path.startsWith("/auth/register") ||
+      path.startsWith("/auth/password-reset") ||
       path.startsWith("/auth/refresh") ||
       path.startsWith("/auth/logout")
     );
@@ -128,6 +129,14 @@ class HttpClient {
 
   register(payload) {
     return this.request("/auth/register", { method: "POST", body: payload });
+  }
+
+  sendPasswordResetCode(email) {
+    return this.request("/auth/password-reset/send-code", { method: "POST", body: { email } });
+  }
+
+  confirmPasswordReset(payload) {
+    return this.request("/auth/password-reset/confirm", { method: "POST", body: payload });
   }
 
   logout() {

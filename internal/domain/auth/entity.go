@@ -2,12 +2,22 @@ package auth
 
 import "time"
 
+type VerificationPurpose string
+
 const (
 	VerificationCodeLength   = 6
 	VerificationCodeTTL      = 5 * time.Minute
 	VerificationResendWindow = 2 * time.Minute
 	MaxVerificationAttempts  = 5
+
+	PurposeRegister      VerificationPurpose = "register"
+	PurposePasswordReset VerificationPurpose = "password_reset"
 )
+
+// IsValid проверяет, является ли назначение кода допустимым.
+func (p VerificationPurpose) IsValid() bool {
+	return p == PurposeRegister || p == PurposePasswordReset
+}
 
 // RefreshToken представляет сущность долгоживущего токена обновления сессии.
 type RefreshToken struct {
@@ -43,6 +53,7 @@ func (rt *RefreshToken) IsExpired(now time.Time) bool {
 type EmailVerificationCode struct {
 	ID          int64
 	Email       string
+	Purpose     VerificationPurpose
 	CodeHash    string
 	ExpiresAt   time.Time
 	LastSentAt  time.Time

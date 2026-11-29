@@ -73,6 +73,7 @@ func (uc *SendRegisterCodeUseCase) Execute(ctx context.Context, input SendRegist
 	err = uc.verificationRepo.SaveAndSendCode(
 		ctx,
 		normalizedEmail,
+		domainAuth.PurposeRegister,
 		codeHash,
 		now,
 		expiresAt,

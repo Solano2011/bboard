@@ -22,7 +22,7 @@ bboard/
 │   │   ├── bid/       (entity.go, errors.go, repository.go)
 │   │   └── review/    (entity.go, errors.go, repository.go)
 │   ├── usecase/
-│   │   ├── auth/      (tokens.go, send_register_code.go, register.go, login.go, refresh.go, logout.go)
+│   │   ├── auth/      (tokens.go, send_register_code.go, register.go, send_password_reset_code.go, confirm_password_reset.go, login.go, refresh.go, logout.go)
 │   │   ├── task/      (create_task.go, list_tasks.go, update_task.go, delete_task.go, assign_master.go, mark_completed.go, complete_task.go, cancel_task.go, photo_storage.go, upload_photos.go, delete_photo.go)
 │   │   ├── master/    (upsert_profile.go, get_my_profile.go, get_public_profile.go, delete_my_profile.go, create_service.go, update_service.go, delete_service.go, list_services.go)
 │   │   ├── bid/       (create_bid.go, list_bids.go)
@@ -62,7 +62,8 @@ bboard/
 │   ├── 000008_rework_masters_tasks_reviews.up.sql
 │   ├── 000009_add_user_roles.up.sql
 │   ├── 000010_create_task_photos_table.up.sql
-│   └── 000011_add_email_verification.up.sql
+│   ├── 000011_add_email_verification.up.sql
+│   └── 000012_add_password_reset_purpose.up.sql
 ├── docker-compose.yml
 ├── go.mod
 ├── .env
@@ -97,9 +98,9 @@ bboard/
 - **`category.go`**: общий словарь допустимых категорий (`electric`, `plumbing`, `earthworks`, `repair`, `cargo`, `other`), функции `Normalize(raw)` и `IsValid(cat)` для строгой валидации (whitelist) на уровне домена.
 
 ### `internal/domain/auth` (Refresh-токены и подтверждение email)
-- **`entity.go`**: сущность `RefreshToken` (`IsRevoked()`, `IsExpired(now)`) и `EmailVerificationCode` (6 цифр, TTL `5m`, окно повторной отправки `2m`, до `5` попыток) с методами `IsUsed()`, `IsExpired(now)`, `IsExhausted()`, `CanResend(now)`.
+- **`entity.go`**: сущность `RefreshToken` (`IsRevoked()`, `IsExpired(now)`), тип `VerificationPurpose` (`PurposeRegister`, `PurposePasswordReset`, метод `IsValid()`) и `EmailVerificationCode` (6 цифр, TTL `5m`, окно повторной отправки `2m`, до `5` попыток) с методами `IsUsed()`, `IsExpired(now)`, `IsExhausted()`, `CanResend(now)`.
 - **`errors.go`**: `ErrInvalidRefreshToken`, `ErrRefreshTokenExpired`, `ErrRefreshTokenRevoked`, `ErrPasswordMismatch`, `ErrInvalidVerificationCode`, `ErrVerificationCodeNotFound`, `ErrVerificationCodeExpired`, `ErrVerificationCodeExhausted`, `ErrVerificationResendTooSoon`, `ResendCooldownError`, `ErrEmailDeliveryFailed`.
-- **`repository.go`**: интерфейсы `RefreshTokenRepository`, `EmailVerificationRepository` (`SaveAndSendCode`, `VerifyCodeAndCreateUser`) и `EmailSender` (`SendVerificationCode`).
+- **`repository.go`**: интерфейсы `RefreshTokenRepository`, `EmailVerificationRepository` (`SaveAndSendCode`, `VerifyCodeAndCreateUser`, `VerifyCodeAndResetPassword`) и `EmailSender` (`SendVerificationCode`, `SendPasswordResetCode`).
 
 ### `internal/domain/user` (Пользователи)
 - **`entity.go`**: структура `User` (включая `EmailVerifiedAt *time.Time` и ролевую модель `Role`: `user`, `moderator`, `admin`), строгий валидатор `NormalizeAndValidateEmail` (проверка через `net/mail` с запретом display-name, CR/LF и пробелов), конструктор `NewUser` и метод `ChangeModeratorRole`.
@@ -139,7 +140,7 @@ bboard/
 ## 3. Слой Бизнес-сценариев — `internal/usecase` (Application)
 
 ### `internal/usecase/auth`
-- **`tokens.go`**, **`send_register_code.go`**, **`register.go`**, **`login.go`**, **`refresh.go`**, **`logout.go`**: отправка одноразового 6-значного кода подтверждения email, проверка подтверждения пароля и кода при регистрации, выпуск пары JWT access + refresh (SHA-256), атомарная ротация с отзывом всех сессий при повторном использовании, выход.
+- **`tokens.go`**, **`send_register_code.go`**, **`register.go`**, **`send_password_reset_code.go`**, **`confirm_password_reset.go`**, **`login.go`**, **`refresh.go`**, **`logout.go`**: отправка одноразовых 6-значных кодов подтверждения (`register` и `password_reset` с защитой от перебора email), проверка подтверждения пароля и кода при регистрации и сбросе пароля, выпуск пары JWT access + refresh (SHA-256), атомарная ротация с отзывом всех сессий при повторном использовании, выход.
 
 ### `internal/usecase/task`
 - **`create_task.go`**, **`list_tasks.go`**, **`update_task.go`**, **`cancel_task.go`**: базовый жизненный цикл объявлений.
@@ -165,7 +166,7 @@ bboard/
 ## 4. Слой Хранения — `internal/repository/postgres` (Infrastructure)
 
 - **`user_repo.go` (`UserRepo`)**: работа с `users`.
-- **`email_verification_repo.go` (`EmailVerificationRepo`)**: `SaveAndSendCode` (блокировка `pg_advisory_xact_lock(hashtext($1))` + `FOR UPDATE`, проверка cooldown `2m`, сброс `attempts = 0`/`used_at = NULL`, отправка письма до коммита) и `VerifyCodeAndCreateUser` (сравнение SHA-256 через `subtle.ConstantTimeCompare`, инкремент `attempts` при ошибке, создание подтверждённого пользователя в одной транзакции).
+- **`email_verification_repo.go` (`EmailVerificationRepo`)**: `SaveAndSendCode` (валидация `purpose.IsValid()`, блокировка `pg_advisory_xact_lock` по `email:purpose` + `FOR UPDATE`, проверка cooldown `2m`, сброс `attempts = 0`/`used_at = NULL`, отправка письма до коммита), `VerifyCodeAndCreateUser` (`purpose = 'register'`) и `VerifyCodeAndResetPassword` (`purpose = 'password_reset'`, обновление `password_hash`, `email_verified_at`, `updated_at` и отзыв всех активных `refresh_tokens` пользователя в одной транзакции).
 - **`refresh_token_repo.go` (`RefreshTokenRepo`)**: работа с `refresh_tokens`.
 - **`task_repo.go` (`TaskRepo`)**: `assigned_master_id`, оптимистическая проверка `allowedPrevStatuses` в `Update` и транзакционное завершение `CompleteAndIncrementMasterCounter` с `FOR UPDATE`.
 - **`master_repo.go` (`MasterRepo`)**: CRUD профилей и услуг, блокировка профиля `FOR UPDATE` при создании/активации услуги для соблюдения лимита `3`, маппинг `pgErr.ConstraintName` (`23505` / `23503` / `23514`), проверка совместных заказов `HasSharedTaskWithProfile`.
@@ -178,7 +179,7 @@ bboard/
 
 - **`middleware/logger.go`**, **`middleware/auth.go`** (`Auth`, `OptionalAuth` с загрузкой актуальной роли из БД, `RequireRole`), **`response.go`**.
 - **`router.go` (`NewRouter`)**: публичные маршруты `/health`, `/api/v1/auth/*`, `GET /tasks`, `GET /masters`, `GET /masters/{id}`, `GET /master-services` (с `optAuthMW`), приватные маршруты с `authMW`, админские маршруты `/api/v1/admin/*` с `RequireRole(user.RoleAdmin)` и статика `web/` с `Cache-Control: no-cache`.
-- **`auth_handler.go`**: `POST /auth/register/send-code` (`cooldown_seconds`, `retry_after_seconds` при `429`, `502` при ошибке SMTP), `POST /auth/register` (`code`, `password_confirm`, `email_verified_at`), `/login`, `/refresh`, `/logout`, `GET /auth/me` (актуальный профиль из БД с полем `role`).
+- **`auth_handler.go`**: `POST /auth/register/send-code` и `POST /auth/password-reset/send-code` (`cooldown_seconds`, `retry_after_seconds` при `429`, `502` при ошибке SMTP), `POST /auth/register` (`code`, `password_confirm`, `email_verified_at`), `POST /auth/password-reset/confirm` (`email`, `code`, `new_password`, `new_password_confirm`), `/login`, `/refresh`, `/logout`, `GET /auth/me` (актуальный профиль из БД с полем `role`).
 - **`task_handler.go`**: `POST/GET /tasks`, `PUT/DELETE /tasks/{id}`, `POST /tasks/{id}/assign`, `/mark-completed`, `/complete`, `/cancel`, `POST /tasks/{id}/photos`, `DELETE /tasks/{id}/photos/{photoId}` (multipart-загрузка до 3 фото по 5 МБ, батч-загрузка фото в `List`, раздача `/uploads/` без листинга директорий с `X-Content-Type-Options: nosniff`).
 - **`master_handler.go`**: `GET/PUT/DELETE /api/v1/master-profile/me`, `GET /api/v1/masters/{id}`, `GET /api/v1/master-services` (и alias `/masters`), `POST/PUT/DELETE /api/v1/master-services/{id}`.
 - **`bid_handler.go`**: `POST/GET /api/v1/tasks/{id}/bids`.
@@ -189,11 +190,12 @@ bboard/
 
 ## 6. Утилиты и инфраструктура (`pkg`, `migrations`, Docker)
 
-- **`pkg/logger/logger.go`**, **`pkg/token/jwt.go`**, **`pkg/token/refresh.go`**, **`pkg/token/verification.go`**, **`pkg/mailer/smtp.go`** (`SMTPMailer` с `STARTTLS` / TLS на порту `465`, таймаутами и защитой заголовков от инъекций + `LogMailer`).
+- **`pkg/logger/logger.go`**, **`pkg/token/jwt.go`**, **`pkg/token/refresh.go`**, **`pkg/token/verification.go`**, **`pkg/mailer/smtp.go`** (`SMTPMailer` с общим `sendMail`, `STARTTLS` / TLS на порту `465`, таймаутами и защитой заголовков от инъекций для регистрации и сброса пароля + `LogMailer`).
 - **`migrations/`**:
   1–7. Базовые таблицы (`users`, `tasks`, `master_profiles`, `task_bids`, контакты, `refresh_tokens`).
   8. `000008_rework_masters_tasks_reviews.up.sql`: разделение на `master_profiles` и `master_services` (с переносом данных), замена `tasks.master_id` на `assigned_master_id`, перенос `task_bids → task_responses`, создание `master_reviews`.
   9. `000009_add_user_roles.up.sql`: ролевая модель (`role` в `users`).
   10. `000010_create_task_photos_table.up.sql`: фотографии объявлений (`task_photos`).
   11. `000011_add_email_verification.up.sql`: `email_verified_at` в `users` и таблица `email_verification_codes`.
+  12. `000012_add_password_reset_purpose.up.sql`: колонка `purpose` (`register` / `password_reset`) и составной ключ `UNIQUE (email, purpose)` в `email_verification_codes`.
 - **`docker-compose.yml`** (`postgres`, `migrate`, локальный SMTP-перехватчик `mailpit` на портах `1025`/`8025`), **`go.mod`**, **`.env`**, **`.gitignore`**.

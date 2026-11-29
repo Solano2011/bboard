@@ -54,10 +54,30 @@ func NewSMTPMailer(host, port, user, password, from string) (*SMTPMailer, error)
 
 // SendVerificationCode отправляет 6-значный код подтверждения на указанный email.
 func (m *SMTPMailer) SendVerificationCode(ctx context.Context, toEmail, code string) error {
-	toEmail = strings.TrimSpace(toEmail)
+	code = strings.TrimSpace(code)
+	if hasCRLF(code) {
+		return errors.New("invalid header characters in verification code")
+	}
 	subject := "Код подтверждения регистрации на Bboard"
+	body := fmt.Sprintf("Ваш код подтверждения регистрации на Bboard: %s\r\nКод действует 5 минут.\r\n", code)
+	return m.sendMail(ctx, toEmail, subject, body)
+}
 
-	if hasCRLF(toEmail) || hasCRLF(code) || hasCRLF(m.from) || hasCRLF(subject) {
+// SendPasswordResetCode отправляет 6-значный код для сброса пароля на указанный email.
+func (m *SMTPMailer) SendPasswordResetCode(ctx context.Context, toEmail, code string) error {
+	code = strings.TrimSpace(code)
+	if hasCRLF(code) {
+		return errors.New("invalid header characters in verification code")
+	}
+	subject := "Код для сброса пароля на Bboard"
+	body := fmt.Sprintf("Ваш код для сброса пароля на Bboard: %s\r\nКод действует 5 минут.\r\n", code)
+	return m.sendMail(ctx, toEmail, subject, body)
+}
+
+func (m *SMTPMailer) sendMail(ctx context.Context, toEmail, subject, body string) error {
+	toEmail = strings.TrimSpace(toEmail)
+
+	if hasCRLF(toEmail) || hasCRLF(m.from) || hasCRLF(subject) {
 		return errors.New("invalid header characters in email message")
 	}
 
@@ -134,11 +154,11 @@ func (m *SMTPMailer) SendVerificationCode(ctx context.Context, toEmail, code str
 
 	encodedSubject := mime.QEncoding.Encode("utf-8", subject)
 	msg := fmt.Sprintf(
-		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\nВаш код подтверждения регистрации на Bboard: %s\r\nКод действует 5 минут.\r\n",
+		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n%s",
 		m.from,
 		toEmail,
 		encodedSubject,
-		code,
+		body,
 	)
 
 	if _, err := w.Write([]byte(msg)); err != nil {
@@ -175,5 +195,15 @@ func (m *LogMailer) SendVerificationCode(_ context.Context, toEmail, code string
 		"to_email": toEmail,
 		"code":     code,
 	}).Info("dev log mailer: verification code generated")
+	return nil
+}
+
+// SendPasswordResetCode логирует отправку кода сброса пароля в журнал приложения.
+func (m *LogMailer) SendPasswordResetCode(_ context.Context, toEmail, code string) error {
+	m.log.WithFields(logrus.Fields{
+		"to_email": toEmail,
+		"purpose":  "password_reset",
+		"code":     code,
+	}).Info("dev log mailer: password reset code generated")
 	return nil
 }
