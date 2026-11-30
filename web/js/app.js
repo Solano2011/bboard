@@ -7,6 +7,7 @@ import { CATEGORIES, CATEGORY_LABELS, renderCategoryOptions } from "./constants/
 
 const modal = new ModalManager();
 let lastOpenedProfileServices = [];
+let isCheckingBidProfile = false;
 
 api.setTokenProvider(() => store.state.token);
 api.setTokenUpdatedHandler((accessToken, user) => {
@@ -100,7 +101,24 @@ async function loadData() {
       store.setState({ adminUsers: users });
     }
   } catch (err) {
-    showToast(err.message, "error");
+    showToast(formatApiError(err), "error");
+  }
+}
+
+async function handleForbiddenSync(err) {
+  if (err?.status !== 403 || !store.state.token) return;
+  try {
+    const meUser = await api.me();
+    if (meUser && meUser.id && store.state.token) {
+      store.setSession(store.state.token, meUser);
+    }
+  } catch {
+    // Ошибка актуализации профиля не должна перекрывать исходную ошибку 403
+  }
+  try {
+    await loadData();
+  } catch {
+    // Игнорируем сбой фонового обновления списка
   }
 }
 
@@ -351,7 +369,7 @@ function renderGrid(state) {
           showToast("Профиль мастера сохранён!", "success");
           loadData();
         } catch (err) {
-          showToast(err.message, "error");
+          showToast(formatApiError(err), "error");
         }
       });
     }
@@ -393,24 +411,21 @@ store.subscribe((state) => {
 });
 
 // --- Modals & Forms ---
-function formatAuthError(err) {
+function formatApiError(err) {
   if (!err) return "Произошла ошибка. Попробуйте ещё раз";
   if (err.status === 429 && err.data?.retry_after_seconds) {
     return `Повторная отправка возможна через ${err.data.retry_after_seconds} сек.`;
   }
 
   const msg = String(err.message || "").toLowerCase();
-  if (err.status === 409 || msg.includes("already exists")) {
-    return "Пользователь с таким email уже зарегистрирован";
-  }
-  if (err.status === 404 || msg.includes("user not found")) {
-    return "Пользователь с таким email не найден";
-  }
   if (err.status === 502 || msg.includes("failed to send verification email")) {
     return "Не удалось отправить письмо. Попробуйте позже";
   }
 
   const messageMap = [
+    // Auth & Users
+    ["user with this email already exists", "Пользователь с таким email уже зарегистрирован"],
+    ["user not found", "Пользователь с таким email не найден"],
     ["invalid email or password", "Неверный email или пароль"],
     ["invalid verification code", "Неверный код подтверждения"],
     ["verification code has expired", "Срок действия кода истёк. Запросите новый код"],
@@ -422,6 +437,45 @@ function formatAuthError(err) {
     ["invalid email format", "Введите корректный email"],
     ["email cannot be empty", "Укажите email"],
     ["user name cannot be empty", "Укажите имя"],
+
+    // Bids
+    [
+      "active master profile and at least one active service are required to submit a response",
+      "Чтобы откликнуться на заказ, создайте профиль мастера и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет»",
+    ],
+    ["master has already submitted a response for this task", "Вы уже откликнулись на это объявление"],
+    ["task author cannot submit a response on their own task", "Нельзя откликнуться на собственное объявление"],
+    ["task is not open for new responses", "Объявление уже закрыто для новых откликов"],
+    ["proposed price cannot be negative", "Предложенная цена не может быть отрицательной"],
+    ["only task author can view responses for this task", "Просматривать отклики может только автор объявления"],
+
+    // Tasks
+    ["user is not allowed to modify this task", "У вас нет прав на это действие с объявлением"],
+    ["invalid task status transition", "Действие недоступно для текущего статуса объявления"],
+    ["task author cannot assign themselves as master", "Нельзя назначить самого себя исполнителем"],
+    ["task not found", "Объявление не найдено"],
+
+    // Masters & Services
+    [
+      "master profile is in use by active tasks",
+      "Нельзя удалить анкету мастера, пока есть активные заказы в работе",
+    ],
+    [
+      "master profile cannot be deleted because it is in use",
+      "Нельзя удалить анкету мастера, пока есть активные заказы в работе",
+    ],
+    ["active service in this category already exists", "У вас уже есть активная анкета услуги в этой категории"],
+    ["maximum 3 active services allowed per master profile", "Можно иметь не более 3 активных анкет услуг"],
+    ["master profile not found", "Профиль мастера не найден"],
+    ["user is not allowed to modify this master profile or service", "У вас нет прав на изменение этого профиля или услуги"],
+
+    // Reviews
+    ["review already exists for this task", "Отзыв по этому заказу уже оставлен"],
+    ["review can only be left for completed tasks", "Отзыв можно оставить только по завершённому заказу"],
+    ["user is not allowed to create or modify this review", "У вас нет прав на создание или изменение этого отзыва"],
+
+    // RBAC
+    ["forbidden: insufficient permissions", "Недостаточно прав для выполнения действия"],
   ];
 
   for (const [needle, localized] of messageMap) {
@@ -510,7 +564,7 @@ function setupEmailCodeSender({ emailInput, sendCodeBtn, statusEl, sendRequest, 
         lastSentEmail = email.toLowerCase();
         startCooldown(err.data.retry_after_seconds);
       }
-      const friendlyMsg = formatAuthError(err);
+      const friendlyMsg = formatApiError(err);
       statusEl.textContent = friendlyMsg;
       statusEl.className = "form-hint error";
       showToast(friendlyMsg, "error");
@@ -574,7 +628,7 @@ function openLoginModal(initialEmail = "") {
         showToast(`Добро пожаловать, ${res.user.name}!`, "success");
         loadData();
       } catch (err) {
-        showToast(formatAuthError(err), "error");
+        showToast(formatApiError(err), "error");
       } finally {
         isSubmitting = false;
         if (submitBtn.isConnected) {
@@ -663,7 +717,7 @@ function openLoginModal(initialEmail = "") {
         showToast("Пароль успешно изменён! Войдите с новым паролем", "success");
         renderLoginView(payload.email);
       } catch (err) {
-        showToast(formatAuthError(err), "error");
+        showToast(formatApiError(err), "error");
       } finally {
         isSubmitting = false;
         if (submitBtn.isConnected) {
@@ -756,7 +810,7 @@ function openRegisterModal() {
       showToast("Аккаунт создан!", "success");
       loadData();
     } catch (err) {
-      showToast(formatAuthError(err), "error");
+      showToast(formatApiError(err), "error");
     } finally {
       isSubmitting = false;
       if (submitBtn.isConnected) {
@@ -973,14 +1027,19 @@ function openTaskFormModal(existingTask = null) {
           }
           showToast("Объявление обновлено!", "success");
         } catch (photoErr) {
-          if (deletedAny) {
-            await loadData();
+          if (photoErr?.status === 403) {
+            modal.close();
+            await handleForbiddenSync(photoErr);
+          } else {
+            if (deletedAny) {
+              await loadData();
+            }
+            modal.close();
+            if (!deletedAny) {
+              loadData();
+            }
           }
-          showToast(`Объявление сохранено, но ошибка с фото: ${photoErr.message}`, "error");
-          modal.close();
-          if (!deletedAny) {
-            loadData();
-          }
+          showToast(`Объявление сохранено, но ошибка с фото: ${formatApiError(photoErr)}`, "error");
           return;
         }
       } else {
@@ -994,7 +1053,7 @@ function openTaskFormModal(existingTask = null) {
             showToast("Объявление и фотографии опубликованы!", "success");
           } catch (uploadErr) {
             showToast(
-              `Объявление создано, но фото не загрузились: ${uploadErr.message}. Их можно добавить через редактирование.`,
+              `Объявление создано, но фото не загрузились: ${formatApiError(uploadErr)}. Их можно добавить через редактирование.`,
               "error"
             );
             modal.close();
@@ -1008,7 +1067,11 @@ function openTaskFormModal(existingTask = null) {
       modal.close();
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      if (isEdit && err?.status === 403) {
+        modal.close();
+        await handleForbiddenSync(err);
+      }
+      showToast(formatApiError(err), "error");
     } finally {
       isSubmitting = false;
       if (submitBtn) {
@@ -1171,7 +1234,11 @@ function openServiceFormModal(existingService = null, { isModeration = false, on
       }
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      if (isModeration && err?.status === 403) {
+        modal.close();
+        await handleForbiddenSync(err);
+      }
+      showToast(formatApiError(err), "error");
     }
   });
 }
@@ -1263,7 +1330,7 @@ async function openMasterProfileModal(profileId) {
     `
     );
   } catch (err) {
-    showToast(err.message, "error");
+    showToast(formatApiError(err), "error");
   }
 }
 
@@ -1331,11 +1398,59 @@ async function openMyReviewsModal() {
       `<div class="reviews-modal-list">${reviewsHtml}</div>`
     );
   } catch (err) {
-    showToast(err.message, "error");
+    showToast(formatApiError(err), "error");
   }
 }
 
-function openBidModal(taskId, taskTitle) {
+async function openBidModal(taskId, taskTitle, triggerBtn = null) {
+  if (isCheckingBidProfile) return;
+  isCheckingBidProfile = true;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+  }
+
+  let hasActiveService = false;
+  try {
+    const res = await api.getMyMasterProfile();
+    const profile = res?.profile || null;
+    const services = Array.isArray(res?.services) ? res.services : [];
+    store.setState({ myProfile: profile, myServices: services });
+    hasActiveService = Boolean(profile && services.some((s) => s.is_active));
+  } catch (err) {
+    if (err.status === 404) {
+      store.setState({ myProfile: null, myServices: [] });
+      hasActiveService = false;
+    } else {
+      showToast(formatApiError(err), "error");
+      return;
+    }
+  } finally {
+    isCheckingBidProfile = false;
+    if (triggerBtn && triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+    }
+  }
+
+  if (!hasActiveService) {
+    modal.open(
+      "Нужна анкета мастера",
+      `
+      <p style="font-size:14px; color:var(--text-secondary); margin-bottom:16px; line-height:1.5;">
+        Чтобы откликнуться на заказ, создайте профиль мастера и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет».
+      </p>
+      <button type="button" class="btn btn-primary" id="btnGoCabinetFromBid" style="width:100%">
+        Перейти в Мой кабинет
+      </button>
+    `
+    );
+    document.getElementById("btnGoCabinetFromBid")?.addEventListener("click", () => {
+      modal.close();
+      store.setState({ activeTab: "cabinet" });
+      loadData();
+    });
+    return;
+  }
+
   modal.open(
     `Отклик на: ${taskTitle}`,
     `
@@ -1347,10 +1462,23 @@ function openBidModal(taskId, taskTitle) {
   `
   );
 
-  document.getElementById("bidForm").addEventListener("submit", async (e) => {
+  const bidFormEl = document.getElementById("bidForm");
+  const bidSubmitBtn = bidFormEl?.querySelector('button[type="submit"]');
+  const defaultBidBtnText = bidSubmitBtn?.textContent || "Отправить отклик";
+  let isSubmittingBid = false;
+
+  bidFormEl.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isSubmittingBid) return;
     const fd = new FormData(e.target);
     const rawPrice = (fd.get("proposed_price") || "").trim();
+
+    isSubmittingBid = true;
+    if (bidSubmitBtn) {
+      bidSubmitBtn.disabled = true;
+      bidSubmitBtn.textContent = "Отправка...";
+    }
+
     try {
       await api.createBid(taskId, {
         proposed_price: rawPrice !== "" ? Number(rawPrice) : null,
@@ -1359,7 +1487,13 @@ function openBidModal(taskId, taskTitle) {
       modal.close();
       showToast("Отклик отправлен заказчику!", "success");
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
+    } finally {
+      isSubmittingBid = false;
+      if (bidSubmitBtn && bidSubmitBtn.isConnected) {
+        bidSubmitBtn.disabled = false;
+        bidSubmitBtn.textContent = defaultBidBtnText;
+      }
     }
   });
 }
@@ -1412,12 +1546,12 @@ async function openViewBidsModal(taskId) {
           showToast("Мастер назначен! Задача переведена в статус «В работе».", "success");
           loadData();
         } catch (err) {
-          showToast(err.message, "error");
+          showToast(formatApiError(err), "error");
         }
       });
     });
   } catch (err) {
-    showToast(err.message, "error");
+    showToast(formatApiError(err), "error");
   }
 }
 
@@ -1466,7 +1600,7 @@ function openReviewFormModal(taskId, existingReview = null) {
       modal.close();
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   });
 }
@@ -1509,7 +1643,7 @@ document.addEventListener("click", async (e) => {
       showToast("Анкета мастера удалена", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   } else if (target.id === "btnApplyFilters") {
     store.setState({
@@ -1539,7 +1673,7 @@ document.addEventListener("click", async (e) => {
       showToast("Анкета услуги удалена", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "edit-any-service") {
     const svcId = Number(target.dataset.serviceId);
@@ -1556,7 +1690,8 @@ document.addEventListener("click", async (e) => {
       showToast("Анкета услуги удалена", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      await handleForbiddenSync(err);
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "edit-profile-service") {
     const svcId = Number(target.dataset.serviceId);
@@ -1581,12 +1716,16 @@ document.addEventListener("click", async (e) => {
       await openMasterProfileModal(profileId);
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      if (err?.status === 403) {
+        modal.close();
+        await handleForbiddenSync(err);
+      }
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "view-task-photos") {
     openTaskPhotosModal(target.dataset.taskId);
   } else if (target.dataset.action === "open-bid") {
-    openBidModal(target.dataset.taskId, target.dataset.taskTitle);
+    openBidModal(target.dataset.taskId, target.dataset.taskTitle, target);
   } else if (target.dataset.action === "view-bids") {
     openViewBidsModal(target.dataset.taskId);
   } else if (target.dataset.action === "edit-task") {
@@ -1610,7 +1749,8 @@ document.addEventListener("click", async (e) => {
       showToast("Объявление удалено", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      await handleForbiddenSync(err);
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "mark-completed") {
     try {
@@ -1618,7 +1758,7 @@ document.addEventListener("click", async (e) => {
       showToast("Задача отмечена выполненной! Ожидается подтверждение заказчика.", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "complete-task") {
     try {
@@ -1626,15 +1766,25 @@ document.addEventListener("click", async (e) => {
       showToast("Задача успешно завершена!", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "cancel-task") {
+    const taskId = Number(target.dataset.taskId);
+    const task = store.state.tasks.find((item) => item.id === taskId);
+    const isModCancel = task && store.state.user && task.author_id !== store.state.user.id;
+    const confirmMsg = isModCancel
+      ? "Вы отменяете чужое объявление как модератор. Продолжить?"
+      : "Вы уверены, что хотите отменить это объявление?";
+    if (!confirm(confirmMsg)) {
+      return;
+    }
     try {
-      await api.cancelTask(target.dataset.taskId);
+      await api.cancelTask(taskId);
       showToast("Задача отменена");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      await handleForbiddenSync(err);
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "create-review") {
     openReviewFormModal(Number(target.dataset.taskId));
@@ -1657,7 +1807,13 @@ document.addEventListener("click", async (e) => {
       }
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      if (err?.status === 403) {
+        if (profileId) {
+          modal.close();
+        }
+        await handleForbiddenSync(err);
+      }
+      showToast(formatApiError(err), "error");
     }
   } else if (target.dataset.action === "set-user-role") {
     const userId = target.dataset.userId;
@@ -1674,7 +1830,8 @@ document.addEventListener("click", async (e) => {
       showToast("Роль пользователя обновлена", "success");
       loadData();
     } catch (err) {
-      showToast(err.message, "error");
+      await handleForbiddenSync(err);
+      showToast(formatApiError(err), "error");
     }
   }
 });

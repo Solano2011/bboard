@@ -17,7 +17,7 @@ bboard/
 │   │   ├── category/  (category.go)
 │   │   ├── auth/      (entity.go, errors.go, repository.go)
 │   │   ├── user/      (entity.go, errors.go, repository.go)
-│   │   ├── task/      (entity.go, errors.go, repository.go)
+│   │   ├── task/      (entity.go, entity_test.go, errors.go, repository.go)
 │   │   ├── master/    (entity.go, errors.go, repository.go)
 │   │   ├── bid/       (entity.go, errors.go, repository.go)
 │   │   └── review/    (entity.go, errors.go, repository.go)

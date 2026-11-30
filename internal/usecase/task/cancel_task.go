@@ -23,6 +23,13 @@ func NewCancelTaskUseCase(taskRepo task.Repository, log *logrus.Logger) *CancelT
 }
 
 func (uc *CancelTaskUseCase) Execute(ctx context.Context, taskID, actorID int64, actorRole user.Role) (*task.Task, error) {
+	if taskID <= 0 {
+		return nil, task.ErrTaskNotFound
+	}
+	if actorID <= 0 {
+		return nil, task.ErrForbiddenAction
+	}
+
 	log := uc.log.WithFields(logrus.Fields{
 		"task_id":    taskID,
 		"actor_id":   actorID,

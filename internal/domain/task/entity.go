@@ -265,6 +265,9 @@ func (t *Task) Complete(actorID int64) error {
 
 // Cancel отменяет объявление (доступно автору или модератору/администратору).
 func (t *Task) Cancel(actorID int64, actorRole user.Role) error {
+	if actorID <= 0 {
+		return ErrForbiddenAction
+	}
 	if !actorRole.IsModeratorOrAdmin() && t.AuthorID != actorID {
 		return ErrForbiddenAction
 	}
