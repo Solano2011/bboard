@@ -156,7 +156,7 @@ function renderNavbar(state) {
     if (state.activeTab === "tasks") {
       primaryCta.innerHTML = `<button class="btn btn-primary" id="btnOpenCreateTask">+ Разместить заказ</button>`;
     } else if (state.activeTab === "masters") {
-      primaryCta.innerHTML = `<button class="btn btn-primary" id="btnGoCabinet">Мой кабинет мастера</button>`;
+      primaryCta.innerHTML = `<button class="btn btn-primary" id="btnGoCabinet">Мой кабинет исполнителя</button>`;
     } else {
       primaryCta.innerHTML = "";
     }
@@ -175,7 +175,7 @@ function renderCabinet(state) {
   const activeCount = services.filter((s) => s.is_active).length;
 
   const servicesHtml = !p
-    ? `<p style="color:var(--text-secondary); font-size:14px;">Сначала сохраните профиль мастера слева, чтобы добавлять анкеты услуг (до 3 активных).</p>`
+    ? `<p style="color:var(--text-secondary); font-size:14px;">Сначала сохраните профиль исполнителя слева, чтобы добавлять анкеты услуг (до 3 активных).</p>`
     : services.length
     ? services
         .map(
@@ -207,7 +207,7 @@ function renderCabinet(state) {
     <div class="cabinet-grid">
       <section class="cabinet-panel">
         <div class="cabinet-panel-header">
-          <h3>Профиль мастера</h3>
+          <h3>Профиль исполнителя</h3>
           ${
             p
               ? `<div class="cabinet-header-actions">
@@ -253,12 +253,12 @@ function renderCabinet(state) {
             <span>Показывать мои контакты всем пользователям (иначе видны только после назначения на заказ)</span>
           </label>
           <button class="btn btn-primary" style="width:100%" type="submit">
-            ${p ? "Сохранить профиль" : "Создать профиль мастера"}
+            ${p ? "Сохранить профиль" : "Создать профиль исполнителя"}
           </button>
           ${
             p
               ? `<button class="btn btn-danger-outline" style="width:100%; margin-top:10px;" type="button" id="btnDeleteMyProfile">
-                   Удалить анкету мастера
+                   Удалить анкету исполнителя
                  </button>`
               : ""
           }
@@ -366,7 +366,7 @@ function renderGrid(state) {
             about: fd.get("about"),
             is_contacts_public: fd.get("is_contacts_public") === "on",
           });
-          showToast("Профиль мастера сохранён!", "success");
+          showToast("Профиль исполнителя сохранён!", "success");
           loadData();
         } catch (err) {
           showToast(formatApiError(err), "error");
@@ -441,7 +441,7 @@ function formatApiError(err) {
     // Bids
     [
       "active master profile and at least one active service are required to submit a response",
-      "Чтобы откликнуться на заказ, создайте профиль мастера и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет»",
+      "Чтобы откликнуться на заказ, создайте профиль исполнителя и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет»",
     ],
     ["master has already submitted a response for this task", "Вы уже откликнулись на это объявление"],
     ["task author cannot submit a response on their own task", "Нельзя откликнуться на собственное объявление"],
@@ -458,15 +458,15 @@ function formatApiError(err) {
     // Masters & Services
     [
       "master profile is in use by active tasks",
-      "Нельзя удалить анкету мастера, пока есть активные заказы в работе",
+      "Нельзя удалить анкету исполнителя, пока есть активные заказы в работе",
     ],
     [
       "master profile cannot be deleted because it is in use",
-      "Нельзя удалить анкету мастера, пока есть активные заказы в работе",
+      "Нельзя удалить анкету исполнителя, пока есть активные заказы в работе",
     ],
     ["active service in this category already exists", "У вас уже есть активная анкета услуги в этой категории"],
     ["maximum 3 active services allowed per master profile", "Можно иметь не более 3 активных анкет услуг"],
-    ["master profile not found", "Профиль мастера не найден"],
+    ["master profile not found", "Профиль исполнителя не найден"],
     ["user is not allowed to modify this master profile or service", "У вас нет прав на изменение этого профиля или услуги"],
 
     // Reviews
@@ -861,7 +861,7 @@ function openTaskFormModal(existingTask = null) {
         <label>Точный адрес (необязательно)</label>
         <input class="input" name="work_address" placeholder="Улица, дом, квартира" value="${isEdit ? escapeHtml(existingTask.work_address || "") : ""}" />
         <small style="color:var(--text-muted); font-size:12px; display:block; margin-top:4px;">
-          Адрес и телефон увидит только выбранный мастер
+          Адрес и телефон увидит только выбранный исполнитель
         </small>
       </div>
       <div class="form-group"><label>Бюджет (₽)</label><input class="input" type="number" name="budget" value="${isEdit ? Number(existingTask.budget) : 3000}" min="0" required /></div>
@@ -1260,7 +1260,7 @@ async function openMasterProfileModal(profileId) {
     const contactsHtml = data.contacts_visible
       ? `
         <div class="task-contacts" style="margin-bottom:14px; padding:10px 12px; background:var(--bg-subtle, #f8fafc); border:1px solid var(--border, #e2e8f0); border-radius:8px; font-size:13px;">
-          <div><strong>Контакты мастера:</strong></div>
+          <div><strong>Контакты исполнителя:</strong></div>
           ${p.contact_phone ? `<div>📞 <a href="tel:${escapeHtml(p.contact_phone)}">${escapeHtml(p.contact_phone)}</a></div>` : ""}
           ${p.telegram ? `<div>✈️ Telegram: ${escapeHtml(p.telegram)}</div>` : ""}
         </div>
@@ -1302,7 +1302,7 @@ async function openMasterProfileModal(profileId) {
       : `<p style="font-size:13px; color:var(--text-secondary);">Отзывов пока нет.</p>`;
 
     modal.open(
-      "Профиль мастера",
+      "Профиль исполнителя",
       `
       <div class="profile-header">
         ${avatarHtml}
@@ -1322,7 +1322,7 @@ async function openMasterProfileModal(profileId) {
       ${p.about ? `<p style="font-size:14px; color:var(--text-secondary); margin-bottom:14px;">${escapeHtml(p.about)}</p>` : ""}
       ${contactsHtml}
 
-      <h4 style="margin:14px 0 8px;">Услуги мастера</h4>
+      <h4 style="margin:14px 0 8px;">Услуги исполнителя</h4>
       ${servicesHtml}
 
       <h4 style="margin:14px 0 8px;">Отзывы заказчиков (${reviews.length})</h4>
@@ -1433,10 +1433,10 @@ async function openBidModal(taskId, taskTitle, triggerBtn = null) {
 
   if (!hasActiveService) {
     modal.open(
-      "Нужна анкета мастера",
+      "Нужна анкета исполнителя",
       `
       <p style="font-size:14px; color:var(--text-secondary); margin-bottom:16px; line-height:1.5;">
-        Чтобы откликнуться на заказ, создайте профиль мастера и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет».
+        Чтобы откликнуться на заказ, создайте профиль исполнителя и добавьте хотя бы одну активную анкету услуги в разделе «Мой кабинет».
       </p>
       <button type="button" class="btn btn-primary" id="btnGoCabinetFromBid" style="width:100%">
         Перейти в Мой кабинет
@@ -1512,7 +1512,7 @@ async function openViewBidsModal(taskId) {
             (b) => `
           <div class="bid-item">
             <div class="bid-item-header">
-              <span><strong>${escapeHtml(b.master_display_name || `Мастер #${b.master_profile_id}`)}</strong></span>
+              <span><strong>${escapeHtml(b.master_display_name || `Исполнитель #${b.master_profile_id}`)}</strong></span>
               <span>${b.proposed_price !== undefined && b.proposed_price !== null ? `${Number(b.proposed_price).toLocaleString("ru-RU")} ₽` : "Цена по договорённости"}</span>
             </div>
             <div style="font-size:12px; color:var(--text-secondary); margin-bottom:6px;">
@@ -1521,7 +1521,7 @@ async function openViewBidsModal(taskId) {
             ${b.comment ? `<p style="font-size:14px; color:var(--text-secondary); margin-bottom:10px;">${escapeHtml(b.comment)}</p>` : ""}
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-secondary btn-sm" data-action="view-master-profile" data-master-profile-id="${b.master_profile_id}">
-                Профиль мастера
+                Профиль исполнителя
               </button>
               ${
                 canAssign
@@ -1534,7 +1534,7 @@ async function openViewBidsModal(taskId) {
           </div>`
           )
           .join("")
-      : `<p style="color:var(--text-secondary)">Пока никто из мастеров не откликнулся на это объявление.</p>`;
+      : `<p style="color:var(--text-secondary)">Пока никто из исполнителей не откликнулся на это объявление.</p>`;
 
     modal.open(`Отклики на задачу #${taskId}`, listHtml);
 
@@ -1543,7 +1543,7 @@ async function openViewBidsModal(taskId) {
         try {
           await api.assignMaster(btn.dataset.assignTask, btn.dataset.assignMaster);
           modal.close();
-          showToast("Мастер назначен! Задача переведена в статус «В работе».", "success");
+          showToast("Исполнитель назначен! Задача переведена в статус «В работе».", "success");
           loadData();
         } catch (err) {
           showToast(formatApiError(err), "error");
@@ -1563,7 +1563,7 @@ function openReviewFormModal(taskId, existingReview = null) {
     .join("");
 
   modal.open(
-    isEdit ? "Редактировать отзыв" : "Оставить отзыв о мастере",
+    isEdit ? "Редактировать отзыв" : "Оставить отзыв об исполнителе",
     `
     <form id="reviewForm">
       <div class="form-group">
@@ -1635,12 +1635,12 @@ document.addEventListener("click", async (e) => {
   } else if (target.id === "btnAddService") {
     openServiceFormModal();
   } else if (target.id === "btnDeleteMyProfile") {
-    if (!confirm("Вы уверены, что хотите удалить свою анкету мастера?")) {
+    if (!confirm("Вы уверены, что хотите удалить свою анкету исполнителя?")) {
       return;
     }
     try {
       await api.deleteMyMasterProfile();
-      showToast("Анкета мастера удалена", "success");
+      showToast("Анкета исполнителя удалена", "success");
       loadData();
     } catch (err) {
       showToast(formatApiError(err), "error");
@@ -1682,7 +1682,7 @@ document.addEventListener("click", async (e) => {
       openServiceFormModal(svc, { isModeration: true });
     }
   } else if (target.dataset.action === "delete-any-service") {
-    if (!confirm("Удалить эту анкету услуги мастера?")) {
+    if (!confirm("Удалить эту анкету услуги исполнителя?")) {
       return;
     }
     try {
@@ -1706,7 +1706,7 @@ document.addEventListener("click", async (e) => {
       });
     }
   } else if (target.dataset.action === "delete-profile-service") {
-    if (!confirm("Удалить эту анкету услуги мастера?")) {
+    if (!confirm("Удалить эту анкету услуги исполнителя?")) {
       return;
     }
     const profileId = target.dataset.profileId;

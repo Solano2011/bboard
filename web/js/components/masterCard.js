@@ -48,7 +48,7 @@ export function renderMasterCard(serviceItem, currentUser) {
         </div>
         <div class="card-actions">
           <button class="btn btn-secondary btn-sm" data-action="view-master-profile" data-master-profile-id="${serviceItem.master_profile_id}">
-            Профиль мастера
+            Профиль исполнителя
           </button>
           ${
             isModeratorOrAdmin

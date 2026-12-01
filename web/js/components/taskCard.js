@@ -30,7 +30,7 @@ export function renderTaskCard(task, currentUser) {
     if (isAuthor || isModeratorOrAdmin) {
       actionsHtml += `
         <button class="btn btn-primary btn-sm" data-action="view-bids" data-task-id="${task.id}">
-          ${isAuthor ? "Отклики и выбор мастера" : "Отклики"}
+          ${isAuthor ? "Отклики и выбор исполнителя" : "Отклики"}
         </button>
         <button class="btn btn-secondary btn-sm" data-action="edit-task" data-task-id="${task.id}">
           Редактировать
