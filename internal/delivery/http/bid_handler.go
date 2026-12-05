@@ -9,6 +9,7 @@ import (
 
 	"bboard/internal/delivery/http/middleware"
 	"bboard/internal/domain/bid"
+	"bboard/internal/domain/review"
 	"bboard/internal/domain/task"
 	bidUC "bboard/internal/usecase/bid"
 
@@ -16,20 +17,29 @@ import (
 )
 
 type BidHandler struct {
-	createUC *bidUC.CreateBidUseCase
-	listUC   *bidUC.ListBidsUseCase
-	log      *logrus.Entry
+	createUC   *bidUC.CreateBidUseCase
+	listUC     *bidUC.ListBidsUseCase
+	listMyUC   *bidUC.ListMyBidsUseCase
+	taskRepo   task.Repository
+	reviewRepo review.Repository
+	log        *logrus.Entry
 }
 
 func NewBidHandler(
 	createUC *bidUC.CreateBidUseCase,
 	listUC *bidUC.ListBidsUseCase,
+	listMyUC *bidUC.ListMyBidsUseCase,
+	taskRepo task.Repository,
+	reviewRepo review.Repository,
 	log *logrus.Logger,
 ) *BidHandler {
 	return &BidHandler{
-		createUC: createUC,
-		listUC:   listUC,
-		log:      log.WithField("handler", "bid"),
+		createUC:   createUC,
+		listUC:     listUC,
+		listMyUC:   listMyUC,
+		taskRepo:   taskRepo,
+		reviewRepo: reviewRepo,
+		log:        log.WithField("handler", "bid"),
 	}
 }
 
@@ -50,6 +60,14 @@ type bidResponse struct {
 	MasterReviewsCount         int       `json:"master_reviews_count"`
 	MasterCompletedOrdersCount int       `json:"master_completed_orders_count"`
 	CreatedAt                  time.Time `json:"created_at"`
+
+	// Задача из «Моих откликов» (вложенный taskResponse; в остальных списках nil)
+	Task *taskResponse `json:"task,omitempty"`
+}
+
+type bidListResponse struct {
+	Items []bidResponse `json:"items"`
+	Total int           `json:"total"`
 }
 
 // Create обрабатывает POST /api/v1/tasks/{id}/bids (отклик мастера на задачу).
@@ -125,6 +143,72 @@ func (h *BidHandler) ListByTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// ListMine обрабатывает GET /api/v1/bids/mine — отклики текущего исполнителя
+// с вложенными задачами.
+func (h *BidHandler) ListMine(w http.ResponseWriter, r *http.Request) {
+	actorID, ok := middleware.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+	actorRole, _ := middleware.UserRoleFromContext(r.Context())
+
+	limit, offset, badRequest := parseListParams(r)
+	if badRequest {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid limit/offset query parameter"})
+		return
+	}
+
+	out, err := h.listMyUC.Execute(r.Context(), bidUC.ListMyBidsInput{ActorUserID: actorID, Limit: limit, Offset: offset})
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	// Задачи уже вложены юзкейсом; собираем их срез для батч-маппинга
+	tasks := make([]*task.Task, 0, len(out.Items))
+	for _, b := range out.Items {
+		if b.Task != nil {
+			tasks = append(tasks, b.Task)
+		}
+	}
+
+	completedIDs := make([]int64, 0, len(tasks))
+	for _, t := range tasks {
+		if t.Status == task.StatusCompleted {
+			completedIDs = append(completedIDs, t.ID)
+		}
+	}
+
+	// my_customer_review = только собственный отзыв исполнителя (authorUserID = actor);
+	// my_review здесь не загружается — это отзыв заказчика, а не зрителя.
+	customerReviewsByTaskID, err := h.reviewRepo.GetCustomerReviewsByTaskIDs(r.Context(), completedIDs, actorID)
+	if err != nil {
+		h.log.WithError(err).Warn("failed to batch-load customer reviews")
+	}
+
+	// Все задачи в «Моих откликах» уже содержат отклик текущего исполнителя
+	myBidTaskIDs := make(map[int64]bool, len(tasks))
+	for _, t := range tasks {
+		myBidTaskIDs[t.ID] = true
+	}
+
+	taskResponses := buildTaskListResponses(r.Context(), h.taskRepo, h.log, tasks,
+		actorID, actorRole, out.ProfileID, nil, customerReviewsByTaskID, myBidTaskIDs)
+
+	items := make([]bidResponse, 0, len(out.Items))
+	for _, b := range out.Items {
+		item := mapBidToResponse(b)
+		if b.Task != nil {
+			tr := taskResponses[b.Task.ID]
+			item.Task = &tr
+		}
+		items = append(items, item)
+	}
+
+	writeJSON(w, http.StatusOK, bidListResponse{Items: items, Total: out.Total})
+}
+
 func mapBidToResponse(b *bid.Bid) bidResponse {
 	return bidResponse{
 		ID:                         b.ID,
@@ -145,12 +229,13 @@ func (h *BidHandler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, bid.ErrInvalidTaskID),
 		errors.Is(err, bid.ErrInvalidMasterID),
-		errors.Is(err, bid.ErrInvalidPrice),
-		errors.Is(err, bid.ErrSelfBidNotAllowed):
+		errors.Is(err, bid.ErrInvalidActor),
+		errors.Is(err, bid.ErrInvalidPrice):
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 
 	case errors.Is(err, bid.ErrMasterProfileNeeded),
-		errors.Is(err, bid.ErrForbiddenView):
+		errors.Is(err, bid.ErrForbiddenView),
+		errors.Is(err, bid.ErrSelfBidNotAllowed):
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: err.Error()})
 
 	case errors.Is(err, task.ErrTaskNotFound):

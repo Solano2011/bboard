@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"bboard/internal/delivery/http/middleware"
+	"bboard/internal/domain/bid"
 	"bboard/internal/domain/master"
 	"bboard/internal/domain/review"
 	"bboard/internal/domain/task"
@@ -31,9 +32,11 @@ type TaskHandler struct {
 	cancelUC        *taskUC.CancelTaskUseCase
 	uploadPhotosUC  *taskUC.UploadTaskPhotosUseCase
 	deletePhotoUC   *taskUC.DeleteTaskPhotoUseCase
+	listMyUC        *taskUC.ListMyTasksUseCase
 	taskRepo        task.Repository
 	masterRepo      master.Repository
 	reviewRepo      review.Repository
+	bidRepo         bid.Repository
 	log             *logrus.Entry
 }
 
@@ -49,9 +52,11 @@ func NewTaskHandler(
 	cancelUC *taskUC.CancelTaskUseCase,
 	uploadPhotosUC *taskUC.UploadTaskPhotosUseCase,
 	deletePhotoUC *taskUC.DeleteTaskPhotoUseCase,
+	listMyUC *taskUC.ListMyTasksUseCase,
 	taskRepo task.Repository,
 	masterRepo master.Repository,
 	reviewRepo review.Repository,
+	bidRepo bid.Repository,
 	log *logrus.Logger,
 ) *TaskHandler {
 	return &TaskHandler{
@@ -65,9 +70,11 @@ func NewTaskHandler(
 		cancelUC:        cancelUC,
 		uploadPhotosUC:  uploadPhotosUC,
 		deletePhotoUC:   deletePhotoUC,
+		listMyUC:        listMyUC,
 		taskRepo:        taskRepo,
 		masterRepo:      masterRepo,
 		reviewRepo:      reviewRepo,
+		bidRepo:         bidRepo,
 		log:             log.WithField("handler", "task"),
 	}
 }
@@ -96,23 +103,32 @@ type taskPhotoResponse struct {
 }
 
 type taskResponse struct {
-	ID               int64               `json:"id"`
-	AuthorID         int64               `json:"author_id"`
-	AssignedMasterID *int64              `json:"assigned_master_id,omitempty"`
-	IsAssignedToMe   bool                `json:"is_assigned_to_me,omitempty"`
-	Title            string              `json:"title"`
-	Description      string              `json:"description"`
-	Category         string              `json:"category"`
-	City             string              `json:"city,omitempty"`
-	District         string              `json:"district,omitempty"`
-	ContactPhone     string              `json:"contact_phone"`
-	WorkAddress      string              `json:"work_address"`
-	Budget           int64               `json:"budget"`
-	Status           task.Status         `json:"status"`
-	Photos           []taskPhotoResponse `json:"photos"`
-	MyReview         *reviewResponse     `json:"my_review,omitempty"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	ID                   int64                   `json:"id"`
+	AuthorID             int64                   `json:"author_id"`
+	AssignedMasterID     *int64                  `json:"assigned_master_id,omitempty"`
+	IsAssignedToMe       bool                    `json:"is_assigned_to_me,omitempty"`
+	Title                string                  `json:"title"`
+	Description          string                  `json:"description"`
+	Category             string                  `json:"category"`
+	City                 string                  `json:"city,omitempty"`
+	District             string                  `json:"district,omitempty"`
+	ContactPhone         string                  `json:"contact_phone"`
+	WorkAddress          string                  `json:"work_address"`
+	Budget               int64                   `json:"budget"`
+	Status               task.Status             `json:"status"`
+	Photos               []taskPhotoResponse     `json:"photos"`
+	MyReview             *reviewResponse         `json:"my_review,omitempty"`
+	CustomerRatingAvg    float64                 `json:"customer_rating_avg"`
+	CustomerReviewsCount int                     `json:"customer_reviews_count"`
+	MyCustomerReview     *customerReviewResponse `json:"my_customer_review,omitempty"`
+	MyBid                bool                    `json:"my_bid,omitempty"` // у текущего исполнителя уже есть отклик на этот заказ
+	CreatedAt            time.Time               `json:"created_at"`
+	UpdatedAt            time.Time               `json:"updated_at"`
+}
+
+type taskListResponse struct {
+	Items []taskResponse `json:"items"`
+	Total int            `json:"total"`
 }
 
 // Create обрабатывает POST /api/v1/tasks.
@@ -152,7 +168,7 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, h.mapTaskToResponse(r.Context(), created, authorID, actorRole, 0, nil, nil))
+	writeJSON(w, http.StatusCreated, mapTaskToResponse(created, authorID, actorRole, 0, nil, nil, false, nil))
 }
 
 // Update обрабатывает PUT /api/v1/tasks/{id}.
@@ -201,7 +217,7 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	photos, _ := h.taskRepo.ListPhotosByTaskID(r.Context(), updated.ID)
-	writeJSON(w, http.StatusOK, h.mapTaskToResponse(r.Context(), updated, actorID, actorRole, 0, nil, photos))
+	writeJSON(w, http.StatusOK, mapTaskToResponse(updated, actorID, actorRole, 0, nil, nil, false, photos))
 }
 
 // Delete обрабатывает DELETE /api/v1/tasks/{id}.
@@ -279,16 +295,6 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 	currentUserRole, _ := middleware.UserRoleFromContext(r.Context())
 	currentUserProfileID := h.resolveProfileID(r.Context(), currentUserID)
 
-	taskIDs := make([]int64, 0, len(tasks))
-	for _, t := range tasks {
-		taskIDs = append(taskIDs, t.ID)
-	}
-
-	photosByTaskID, err := h.taskRepo.ListPhotosByTaskIDs(r.Context(), taskIDs)
-	if err != nil {
-		h.log.WithError(err).Warn("failed to batch-load task photos")
-	}
-
 	var completedAuthorTaskIDs []int64
 	if currentUserID > 0 {
 		for _, t := range tasks {
@@ -306,20 +312,109 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// my_customer_review в публичной ленте — только собственный отзыв исполнителя:
+	// иначе после отправки отзыва карточка навсегда показывает «Оставить отзыв».
+	var myCustomerReviewsByTaskID map[int64]*review.CustomerReview
+	if currentUserID > 0 && currentUserProfileID > 0 {
+		assignedCompletedIDs := make([]int64, 0)
+		for _, t := range tasks {
+			if t.Status == task.StatusCompleted &&
+				t.AssignedMasterID != nil && *t.AssignedMasterID == currentUserProfileID {
+				assignedCompletedIDs = append(assignedCompletedIDs, t.ID)
+			}
+		}
+		if len(assignedCompletedIDs) > 0 {
+			myCustomerReviewsByTaskID, err = h.reviewRepo.GetCustomerReviewsByTaskIDs(r.Context(), assignedCompletedIDs, currentUserID)
+			if err != nil {
+				h.log.WithError(err).Warn("failed to batch-load customer reviews")
+			}
+		}
+	}
+
+	// my_bid: открытые заказы, на которые у текущего исполнителя уже есть отклик
+	var myBidTaskIDs map[int64]bool
+	if currentUserID > 0 && currentUserProfileID > 0 {
+		openTaskIDs := make([]int64, 0)
+		for _, t := range tasks {
+			if t.Status == task.StatusOpen {
+				openTaskIDs = append(openTaskIDs, t.ID)
+			}
+		}
+		if len(openTaskIDs) > 0 {
+			bidTaskIDs, bidErr := h.bidRepo.GetTaskIDsByMasterProfileID(r.Context(), currentUserProfileID, openTaskIDs)
+			if bidErr != nil {
+				h.log.WithError(bidErr).Warn("failed to batch-load my bids")
+			} else {
+				myBidTaskIDs = make(map[int64]bool, len(bidTaskIDs))
+				for _, id := range bidTaskIDs {
+					myBidTaskIDs[id] = true
+				}
+			}
+		}
+	}
+
+	responseMap := buildTaskListResponses(r.Context(), h.taskRepo, h.log, tasks,
+		currentUserID, currentUserRole, currentUserProfileID, reviewsByTaskID, myCustomerReviewsByTaskID, myBidTaskIDs)
+
 	resp := make([]taskResponse, 0, len(tasks))
 	for _, t := range tasks {
-		var preloadedReview *review.Review
-		if reviewsByTaskID != nil {
-			preloadedReview = reviewsByTaskID[t.ID]
-		}
-		var taskPhotos []*task.Photo
-		if photosByTaskID != nil {
-			taskPhotos = photosByTaskID[t.ID]
-		}
-		resp = append(resp, h.mapTaskToResponse(r.Context(), t, currentUserID, currentUserRole, currentUserProfileID, preloadedReview, taskPhotos))
+		resp = append(resp, responseMap[t.ID])
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// ListMine обрабатывает GET /api/v1/tasks/mine — заказы текущего пользователя.
+func (h *TaskHandler) ListMine(w http.ResponseWriter, r *http.Request) {
+	currentUserID, ok := middleware.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
+		return
+	}
+	currentUserRole, _ := middleware.UserRoleFromContext(r.Context())
+
+	limit, offset, badRequest := parseListParams(r)
+	if badRequest {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid limit/offset query parameter"})
+		return
+	}
+
+	out, err := h.listMyUC.Execute(r.Context(), taskUC.ListMyTasksInput{ActorID: currentUserID, Limit: limit, Offset: offset})
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	completedIDs := make([]int64, 0, len(out.Items))
+	for _, t := range out.Items {
+		if t.AuthorID == currentUserID && t.Status == task.StatusCompleted {
+			completedIDs = append(completedIDs, t.ID)
+		}
+	}
+
+	// Отзывы об исполнителях (my_review) и о заказчике (my_customer_review);
+	// для «моих заказов» отзыв о заказчике уникален по задаче и адресован автору
+	// (authorUserID = 0 — без фильтра по автору отзыва).
+	reviewsByTaskID, err := h.reviewRepo.GetByTaskIDs(r.Context(), completedIDs)
+	if err != nil {
+		h.log.WithError(err).Warn("failed to batch-load task reviews")
+	}
+	customerReviewsByTaskID, err := h.reviewRepo.GetCustomerReviewsByTaskIDs(r.Context(), completedIDs, 0)
+	if err != nil {
+		h.log.WithError(err).Warn("failed to batch-load customer reviews")
+	}
+
+	// «Мои заказы»: автор не может откликаться на свои заказы — my_bid всегда false
+	responseMap := buildTaskListResponses(r.Context(), h.taskRepo, h.log, out.Items,
+		currentUserID, currentUserRole, h.resolveProfileID(r.Context(), currentUserID),
+		reviewsByTaskID, customerReviewsByTaskID, nil)
+
+	items := make([]taskResponse, 0, len(out.Items))
+	for _, t := range out.Items {
+		items = append(items, responseMap[t.ID])
+	}
+
+	writeJSON(w, http.StatusOK, taskListResponse{Items: items, Total: out.Total})
 }
 
 // AssignMaster обрабатывает POST /api/v1/tasks/{id}/assign.
@@ -360,7 +455,7 @@ func (h *TaskHandler) AssignMaster(w http.ResponseWriter, r *http.Request) {
 
 	actorRole, _ := middleware.UserRoleFromContext(r.Context())
 	photos, _ := h.taskRepo.ListPhotosByTaskID(r.Context(), updated.ID)
-	writeJSON(w, http.StatusOK, h.mapTaskToResponse(r.Context(), updated, actorID, actorRole, 0, nil, photos))
+	writeJSON(w, http.StatusOK, mapTaskToResponse(updated, actorID, actorRole, 0, nil, nil, false, photos))
 }
 
 // MarkCompleted обрабатывает POST /api/v1/tasks/{id}/mark-completed (мастер отмечает выполнение).
@@ -388,7 +483,7 @@ func (h *TaskHandler) MarkCompleted(w http.ResponseWriter, r *http.Request) {
 	}
 
 	photos, _ := h.taskRepo.ListPhotosByTaskID(r.Context(), updated.ID)
-	writeJSON(w, http.StatusOK, h.mapTaskToResponse(r.Context(), updated, actorID, actorRole, h.resolveProfileID(r.Context(), actorID), nil, photos))
+	writeJSON(w, http.StatusOK, mapTaskToResponse(updated, actorID, actorRole, h.resolveProfileID(r.Context(), actorID), nil, nil, false, photos))
 }
 
 // Complete обрабатывает POST /api/v1/tasks/{id}/complete.
@@ -416,7 +511,7 @@ func (h *TaskHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	photos, _ := h.taskRepo.ListPhotosByTaskID(r.Context(), updated.ID)
-	writeJSON(w, http.StatusOK, h.mapTaskToResponse(r.Context(), updated, actorID, actorRole, 0, nil, photos))
+	writeJSON(w, http.StatusOK, mapTaskToResponse(updated, actorID, actorRole, 0, nil, nil, false, photos))
 }
 
 // Cancel обрабатывает POST /api/v1/tasks/{id}/cancel.
@@ -441,7 +536,7 @@ func (h *TaskHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	photos, _ := h.taskRepo.ListPhotosByTaskID(r.Context(), updated.ID)
-	writeJSON(w, http.StatusOK, h.mapTaskToResponse(r.Context(), updated, actorID, actorRole, 0, nil, photos))
+	writeJSON(w, http.StatusOK, mapTaskToResponse(updated, actorID, actorRole, 0, nil, nil, false, photos))
 }
 
 // UploadPhotos обрабатывает POST /api/v1/tasks/{id}/photos.
@@ -578,26 +673,74 @@ func mapPhotosToResponse(photos []*task.Photo) []taskPhotoResponse {
 	return resp
 }
 
-func (h *TaskHandler) mapTaskToResponse(ctx context.Context, t *task.Task, currentUserID int64, currentUserRole user.Role, currentUserProfileID int64, preloadedReview *review.Review, photos []*task.Photo) taskResponse {
+// buildTaskListResponses батч-загружает фото и маппит список задач в taskResponse,
+// сохраняя входной порядок. reviewsByTaskID — отзывы автора об исполнителях
+// (my_review); customerReviewsByTaskID — отзывы о заказчиках (my_customer_review);
+// myBidTaskIDs — заказы, на которые у текущего исполнителя есть отклик (my_bid);
+// nil = соответствующее поле не заполняется.
+func buildTaskListResponses(
+	ctx context.Context,
+	taskRepo task.Repository,
+	log *logrus.Entry,
+	tasks []*task.Task,
+	currentUserID int64,
+	currentUserRole user.Role,
+	currentUserProfileID int64,
+	reviewsByTaskID map[int64]*review.Review,
+	customerReviewsByTaskID map[int64]*review.CustomerReview,
+	myBidTaskIDs map[int64]bool,
+) map[int64]taskResponse {
+	taskIDs := make([]int64, 0, len(tasks))
+	for _, t := range tasks {
+		taskIDs = append(taskIDs, t.ID)
+	}
+
+	photosByTaskID, err := taskRepo.ListPhotosByTaskIDs(ctx, taskIDs)
+	if err != nil {
+		log.WithError(err).Warn("failed to batch-load task photos")
+	}
+
+	result := make(map[int64]taskResponse, len(tasks))
+	for _, t := range tasks {
+		var taskPhotos []*task.Photo
+		if photosByTaskID != nil {
+			taskPhotos = photosByTaskID[t.ID]
+		}
+		result[t.ID] = mapTaskToResponse(
+			t, currentUserID, currentUserRole, currentUserProfileID,
+			reviewsByTaskID[t.ID], customerReviewsByTaskID[t.ID], myBidTaskIDs[t.ID], taskPhotos,
+		)
+	}
+	return result
+}
+
+// mapTaskToResponse маппит задачу в DTO ответа. Read-поля домена author_name и
+// assigned_master_display_name в DTO не публикуются: имена заказчиков в публичной
+// ленте не раскрываются; при необходимости author_name потребует
+// contact_phone-подобной фильтрации (решение по ревью приватности).
+func mapTaskToResponse(t *task.Task, currentUserID int64, currentUserRole user.Role, currentUserProfileID int64, preloadedReview *review.Review, preloadedCustomerReview *review.CustomerReview, myBid bool, photos []*task.Photo) taskResponse {
 	isAssignedToMe := currentUserProfileID > 0 &&
 		t.AssignedMasterID != nil &&
 		*t.AssignedMasterID == currentUserProfileID
 
 	resp := taskResponse{
-		ID:               t.ID,
-		AuthorID:         t.AuthorID,
-		AssignedMasterID: t.AssignedMasterID,
-		IsAssignedToMe:   isAssignedToMe,
-		Title:            t.Title,
-		Description:      t.Description,
-		Category:         t.Category,
-		City:             t.City,
-		District:         t.District,
-		Budget:           t.Budget,
-		Status:           t.Status,
-		Photos:           mapPhotosToResponse(photos),
-		CreatedAt:        t.CreatedAt,
-		UpdatedAt:        t.UpdatedAt,
+		ID:                   t.ID,
+		AuthorID:             t.AuthorID,
+		AssignedMasterID:     t.AssignedMasterID,
+		IsAssignedToMe:       isAssignedToMe,
+		Title:                t.Title,
+		Description:          t.Description,
+		Category:             t.Category,
+		City:                 t.City,
+		District:             t.District,
+		Budget:               t.Budget,
+		Status:               t.Status,
+		Photos:               mapPhotosToResponse(photos),
+		MyBid:                myBid,
+		CustomerRatingAvg:    t.CustomerRatingAvg,
+		CustomerReviewsCount: t.CustomerReviewsCount,
+		CreatedAt:            t.CreatedAt,
+		UpdatedAt:            t.UpdatedAt,
 	}
 
 	isAuthor := currentUserID > 0 && t.AuthorID == currentUserID
@@ -612,6 +755,11 @@ func (h *TaskHandler) mapTaskToResponse(ctx context.Context, t *task.Task, curre
 	if isAuthor && t.Status == task.StatusCompleted && preloadedReview != nil {
 		mapped := mapReviewToResponse(preloadedReview)
 		resp.MyReview = &mapped
+	}
+
+	if preloadedCustomerReview != nil {
+		mapped := mapCustomerReviewToResponse(preloadedCustomerReview)
+		resp.MyCustomerReview = &mapped
 	}
 
 	return resp

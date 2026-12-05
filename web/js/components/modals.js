@@ -10,11 +10,14 @@ export class ModalManager {
     });
   }
 
+  // onClose(replaced) вызывается: без аргумента — при явном закрытии модалки
+  // (крестик/фон/close()), с replaced=true — когда модалку заменила другая
+  // (возврат к контексту открытия в этом случае не нужен).
   open(title, htmlContent, { onClose = null } = {}) {
     if (typeof this.onCloseCallback === "function") {
       const prevCb = this.onCloseCallback;
       this.onCloseCallback = null;
-      prevCb();
+      prevCb(true);
     }
     this.onCloseCallback = onClose;
     this.titleEl.textContent = title;

@@ -16,23 +16,35 @@ import (
 )
 
 type ReviewHandler struct {
-	createUC *reviewUC.CreateReviewUseCase
-	updateUC *reviewUC.UpdateReviewUseCase
-	deleteUC *reviewUC.DeleteReviewUseCase
-	log      *logrus.Entry
+	createUC         *reviewUC.CreateReviewUseCase
+	updateUC         *reviewUC.UpdateReviewUseCase
+	deleteUC         *reviewUC.DeleteReviewUseCase
+	createCustomerUC *reviewUC.CreateCustomerReviewUseCase
+	updateCustomerUC *reviewUC.UpdateCustomerReviewUseCase
+	deleteCustomerUC *reviewUC.DeleteCustomerReviewUseCase
+	listCustomerUC   *reviewUC.ListCustomerReviewsUseCase
+	log              *logrus.Entry
 }
 
 func NewReviewHandler(
 	createUC *reviewUC.CreateReviewUseCase,
 	updateUC *reviewUC.UpdateReviewUseCase,
 	deleteUC *reviewUC.DeleteReviewUseCase,
+	createCustomerUC *reviewUC.CreateCustomerReviewUseCase,
+	updateCustomerUC *reviewUC.UpdateCustomerReviewUseCase,
+	deleteCustomerUC *reviewUC.DeleteCustomerReviewUseCase,
+	listCustomerUC *reviewUC.ListCustomerReviewsUseCase,
 	log *logrus.Logger,
 ) *ReviewHandler {
 	return &ReviewHandler{
-		createUC: createUC,
-		updateUC: updateUC,
-		deleteUC: deleteUC,
-		log:      log.WithField("handler", "review"),
+		createUC:         createUC,
+		updateUC:         updateUC,
+		deleteUC:         deleteUC,
+		createCustomerUC: createCustomerUC,
+		updateCustomerUC: updateCustomerUC,
+		deleteCustomerUC: deleteCustomerUC,
+		listCustomerUC:   listCustomerUC,
+		log:              log.WithField("handler", "review"),
 	}
 }
 
@@ -161,6 +173,9 @@ func (h *ReviewHandler) handleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, review.ErrInvalidTaskID),
 		errors.Is(err, review.ErrInvalidMasterID),
 		errors.Is(err, review.ErrInvalidAuthorID),
+		errors.Is(err, review.ErrInvalidCustomerID),
+		errors.Is(err, review.ErrSelfCustomerReviewNotAllowed),
+		errors.Is(err, review.ErrCommentTooLong),
 		errors.Is(err, review.ErrInvalidRating):
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 
@@ -168,10 +183,13 @@ func (h *ReviewHandler) handleDomainError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: err.Error()})
 
 	case errors.Is(err, review.ErrReviewNotFound),
+		errors.Is(err, review.ErrCustomerReviewNotFound),
+		errors.Is(err, review.ErrCustomerNotFound),
 		errors.Is(err, task.ErrTaskNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
 
 	case errors.Is(err, review.ErrReviewAlreadyExists),
+		errors.Is(err, review.ErrCustomerReviewAlreadyExists),
 		errors.Is(err, review.ErrTaskNotCompleted):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
 

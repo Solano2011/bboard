@@ -87,6 +87,17 @@ func NewRouter(
 	mux.Handle("PUT /api/v1/reviews/{id}", authMW(http.HandlerFunc(reviewHandler.Update)))
 	mux.Handle("DELETE /api/v1/reviews/{id}", authMW(http.HandlerFunc(reviewHandler.Delete)))
 
+	// Мои заказы и мои отклики (кабинет)
+	mux.Handle("GET /api/v1/tasks/mine", authMW(http.HandlerFunc(taskHandler.ListMine)))
+	mux.Handle("GET /api/v1/bids/mine", authMW(http.HandlerFunc(bidHandler.ListMine)))
+
+	// Отзывы исполнителей о заказчиках
+	mux.Handle("POST /api/v1/tasks/{id}/customer-review", authMW(http.HandlerFunc(reviewHandler.CreateCustomerReview)))
+	mux.Handle("PUT /api/v1/customer-reviews/{id}", authMW(http.HandlerFunc(reviewHandler.UpdateCustomerReview)))
+	mux.Handle("DELETE /api/v1/customer-reviews/{id}", authMW(http.HandlerFunc(reviewHandler.DeleteCustomerReview)))
+	mux.Handle("GET /api/v1/customer-profile/me/reviews", authMW(http.HandlerFunc(reviewHandler.ListMyCustomerReviews)))
+	mux.Handle("GET /api/v1/users/{userId}/customer-reviews", optAuthMW(http.HandlerFunc(reviewHandler.ListCustomerReviewsForUser)))
+
 	// Профили мастеров и анкеты услуг
 	mux.Handle("GET /api/v1/master-profile/me", authMW(http.HandlerFunc(masterHandler.GetMyProfile)))
 	mux.Handle("PUT /api/v1/master-profile/me", authMW(http.HandlerFunc(masterHandler.UpsertMyProfile)))

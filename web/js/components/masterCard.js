@@ -1,20 +1,5 @@
 import { CATEGORY_LABELS } from "../constants/categories.js";
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-export function formatRating(ratingAvg, reviewsCount) {
-  if (!reviewsCount) {
-    return "Нет отзывов";
-  }
-  return `★ ${Number(ratingAvg).toFixed(1)} (${reviewsCount})`;
-}
+import { escapeHtml, formatRating } from "../utils.js";
 
 export function renderMasterCard(serviceItem, currentUser) {
   const ratingText = formatRating(serviceItem.rating_avg, serviceItem.reviews_count);

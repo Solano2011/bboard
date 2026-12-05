@@ -79,3 +79,77 @@ func (r *BidRepo) ListByTaskID(ctx context.Context, taskID int64) ([]*bid.Bid, e
 	}
 	return result, rows.Err()
 }
+
+// ListByMasterProfileID возвращает отклики профиля исполнителя (новые сверху)
+// и их общее число до усечения лимитом.
+func (r *BidRepo) ListByMasterProfileID(ctx context.Context, masterProfileID int64, limit, offset int) ([]*bid.Bid, int, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	query := `
+		SELECT tr.id, tr.task_id, tr.master_profile_id, tr.proposed_price, tr.comment, tr.created_at,
+		       mp.display_name, mp.avatar_url, mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count,
+		       COUNT(*) OVER()::bigint AS total
+		FROM task_responses tr
+		JOIN master_profiles mp ON mp.id = tr.master_profile_id
+		WHERE tr.master_profile_id = $1
+		ORDER BY tr.created_at DESC
+		LIMIT $2 OFFSET $3
+	`
+	rows, err := r.pool.Query(ctx, query, masterProfileID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list task responses by master profile: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*bid.Bid
+	total := 0
+	for rows.Next() {
+		var b bid.Bid
+		if err := rows.Scan(
+			&b.ID, &b.TaskID, &b.MasterProfileID, &b.ProposedPrice, &b.Comment, &b.CreatedAt,
+			&b.MasterDisplayName, &b.MasterAvatarURL, &b.MasterRatingAvg, &b.MasterReviewsCount, &b.MasterCompletedOrdersCount,
+			&total,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan task response row: %w", err)
+		}
+		result = append(result, &b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate task response rows: %w", err)
+	}
+	return result, total, nil
+}
+
+// GetTaskIDsByMasterProfileID возвращает задачи из переданного списка,
+// на которые у профиля исполнителя уже есть отклик.
+func (r *BidRepo) GetTaskIDsByMasterProfileID(ctx context.Context, masterProfileID int64, taskIDs []int64) ([]int64, error) {
+	if masterProfileID <= 0 || len(taskIDs) == 0 {
+		return nil, nil
+	}
+
+	query := `
+		SELECT task_id
+		FROM task_responses
+		WHERE master_profile_id = $1 AND task_id = ANY($2)
+	`
+	rows, err := r.pool.Query(ctx, query, masterProfileID, taskIDs)
+	if err != nil {
+		return nil, fmt.Errorf("get task ids by master profile: %w", err)
+	}
+	defer rows.Close()
+
+	var result []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan task id: %w", err)
+		}
+		result = append(result, id)
+	}
+	return result, rows.Err()
+}

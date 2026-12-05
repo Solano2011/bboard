@@ -1,13 +1,16 @@
 import { api } from "./api/httpClient.js";
 import { store } from "./store/store.js";
 import { renderTaskCard } from "./components/taskCard.js";
-import { renderMasterCard, formatRating } from "./components/masterCard.js";
+import { renderMasterCard } from "./components/masterCard.js";
 import { ModalManager, showToast } from "./components/modals.js";
 import { CATEGORIES, CATEGORY_LABELS, renderCategoryOptions } from "./constants/categories.js";
+import { escapeHtml, formatRating } from "./utils.js";
 
 const modal = new ModalManager();
 let lastOpenedProfileServices = [];
 let isCheckingBidProfile = false;
+// Восстановление модалки откликов после закрытия профиля, открытого из неё
+let profileModalRestore = null;
 
 api.setTokenProvider(() => store.state.token);
 api.setTokenUpdatedHandler((accessToken, user) => {
@@ -25,15 +28,6 @@ api.setUnauthorizedHandler(() => {
     }
   }
 });
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function isModOrAdmin(user) {
   return Boolean(user && (user.role === "moderator" || user.role === "admin"));
@@ -67,6 +61,16 @@ function normalizePhone(raw, required = false) {
   return cleaned;
 }
 
+// Поиск задачи по всем спискам: сначала личные (актуальнее), затем публичная лента
+function findTask(taskId) {
+  const id = Number(taskId);
+  const inMyTasks = (store.state.myTasks || []).find((t) => t.id === id);
+  if (inMyTasks) return inMyTasks;
+  const inMyBid = (store.state.myBids || []).find((b) => b.task && b.task.id === id);
+  if (inMyBid) return inMyBid.task;
+  return (store.state.tasks || []).find((t) => t.id === id) || null;
+}
+
 // --- Data Loaders ---
 async function loadData() {
   const { activeTab, filters, user, adminSearch } = store.state;
@@ -79,19 +83,64 @@ async function loadData() {
       store.setState({ masters });
     } else if (activeTab === "cabinet") {
       if (!user) {
-        store.setState({ activeTab: "tasks", myProfile: null, myServices: [] });
+        store.setState({
+          activeTab: "tasks",
+          myProfile: null,
+          myServices: [],
+          myTasks: [],
+          myTasksTotal: 0,
+          myBids: [],
+          myBidsTotal: 0,
+        });
         return;
       }
-      try {
-        const res = await api.getMyMasterProfile();
-        store.setState({ myProfile: res.profile, myServices: res.services || [] });
-      } catch (err) {
-        if (err.status === 404) {
-          store.setState({ myProfile: null, myServices: [] });
-        } else {
-          throw err;
-        }
+      // Параллельная загрузка: профиль (404-толерантно), мои заказы и мои отклики.
+      // Отзывы о заказчике грузятся лениво при раскрытии карточки/открытии модалки.
+      const [profileRes, tasksRes, bidsRes] = await Promise.allSettled([
+        api.getMyMasterProfile(),
+        api.listMyTasks(),
+        api.listMyBids(),
+      ]);
+
+      // За время запросов сессия могла сброситься — не пишем чужие данные в состояние
+      if (!store.state.token) return;
+
+      let myProfile = null;
+      let myServices = [];
+      if (profileRes.status === "fulfilled") {
+        myProfile = profileRes.value.profile;
+        myServices = profileRes.value.services || [];
+      } else if (profileRes.reason?.status !== 404) {
+        showToast(formatApiError(profileRes.reason), "error");
       }
+
+      let myTasks = [];
+      let myTasksTotal = 0;
+      if (tasksRes.status === "fulfilled") {
+        myTasks = tasksRes.value.items || [];
+        myTasksTotal = tasksRes.value.total || 0;
+      } else {
+        showToast(formatApiError(tasksRes.reason), "error");
+      }
+
+      let myBids = [];
+      let myBidsTotal = 0;
+      if (bidsRes.status === "fulfilled") {
+        myBids = bidsRes.value.items || [];
+        myBidsTotal = bidsRes.value.total || 0;
+      } else {
+        showToast(formatApiError(bidsRes.reason), "error");
+      }
+
+      store.setState({
+        myProfile,
+        myServices,
+        myTasks,
+        myTasksTotal,
+        myBids,
+        myBidsTotal,
+        myCustomerReviews: null, // сброс ленивой загрузки после любых изменений
+      });
     } else if (activeTab === "admin") {
       if (!user || user.role !== "admin") {
         store.setState({ activeTab: "tasks", adminUsers: [] });
@@ -169,13 +218,156 @@ function renderNavbar(state) {
   }
 }
 
+// Рейтинг заказчика берём из любого его заказа (агрегат users приходит в каждом taskResponse)
+function customerRatingAvgOf(state) {
+  const withBadge = (state.myTasks || []).find((t) => t.customer_reviews_count > 0);
+  return withBadge ? withBadge.customer_rating_avg : 0;
+}
+
+function customerReviewsCountOf(state) {
+  const withBadge = (state.myTasks || []).find((t) => t.customer_reviews_count > 0);
+  return withBadge ? withBadge.customer_reviews_count : 0;
+}
+
+function countMyBidsActive(state) {
+  return (state.myBids || []).filter((b) => {
+    const t = b.task;
+    return t && (t.status === "in_progress" || t.status === "pending_completion") && t.is_assigned_to_me;
+  }).length;
+}
+
+function cabinetSection(title, cardsHtml, emptyText) {
+  return `
+    <div class="cabinet-section">
+      <h4 class="cabinet-section-title">${escapeHtml(title)}</h4>
+      ${cardsHtml || `<p class="cabinet-section-empty">${escapeHtml(emptyText)}</p>`}
+    </div>
+  `;
+}
+
+// Плашка отклика под карточкой задачи в «Моих откликах»
+function bidStripHtml(bid) {
+  const priceText =
+    bid.proposed_price !== undefined && bid.proposed_price !== null
+      ? `${Number(bid.proposed_price).toLocaleString("ru-RU")} ₽`
+      : "цена по договорённости";
+  const commentText = bid.comment ? ` · ${escapeHtml(bid.comment)}` : "";
+  return `<div class="bid-strip">Ваш отклик: ${escapeHtml(priceText)}${commentText}</div>`;
+}
+
+function renderMyBidsSections(state) {
+  const bids = state.myBids || [];
+  const groups = { active: [], waiting: [], completed: [], canceled: [] };
+
+  for (const bid of bids) {
+    const t = bid.task;
+    if (!t) continue;
+    if (t.status === "in_progress" || t.status === "pending_completion") {
+      if (t.is_assigned_to_me) {
+        groups.active.push({ bid, task: t, taken: false });
+      } else {
+        groups.waiting.push({ bid, task: t, taken: true });
+      }
+    } else if (t.status === "open") {
+      groups.waiting.push({ bid, task: t, taken: false });
+    } else if (t.status === "completed") {
+      groups.completed.push({ bid, task: t, taken: false });
+    } else if (t.status === "canceled") {
+      groups.canceled.push({ bid, task: t, taken: false });
+    }
+  }
+
+  const renderGroup = (entries) =>
+    entries
+      .map(
+        ({ bid, task, taken }) => `
+        <div class="cabinet-task-item">
+          ${renderTaskCard(task, state.user, { hideBidButton: true })}
+          ${bidStripHtml(bid)}
+          ${taken ? `<div class="bid-strip bid-strip-warning">Исполнитель уже выбран</div>` : ""}
+        </div>`
+      )
+      .join("");
+
+  const truncateHtml = (shown, total) =>
+    shown < total
+      ? `<p class="cabinet-section-empty">Показаны последние ${shown} из ${total}</p>`
+      : "";
+
+  return `
+    ${cabinetSection(`В работе (${groups.active.length})`, renderGroup(groups.active), "Нет заказов в работе")}
+    ${cabinetSection(`Ожидают ответа (${groups.waiting.length})`, renderGroup(groups.waiting), "Нет откликов, ожидающих решения заказчика")}
+    ${cabinetSection(`Завершенные (${groups.completed.length})`, renderGroup(groups.completed), "Нет завершенных заказов")}
+    ${cabinetSection(`Отмененные (${groups.canceled.length})`, renderGroup(groups.canceled), "Нет отмененных заказов")}
+    ${truncateHtml(bids.length, state.myBidsTotal || bids.length)}
+  `;
+}
+
+function renderMyTasksSections(state) {
+  const tasks = state.myTasks || [];
+  const byStatus = (statuses) => tasks.filter((t) => statuses.includes(t.status));
+  const cards = (list) =>
+    list
+      .map((t) => `<div class="cabinet-task-item">${renderTaskCard(t, state.user)}</div>`)
+      .join("");
+
+  const truncateHtml = (shown, total) =>
+    shown < total
+      ? `<p class="cabinet-section-empty">Показаны последние ${shown} из ${total}</p>`
+      : "";
+
+  return `
+    ${cabinetSection(`В работе (${byStatus(["in_progress", "pending_completion"]).length})`, cards(byStatus(["in_progress", "pending_completion"])), "Нет заказов в работе")}
+    ${cabinetSection(`Открытые (${byStatus(["open"]).length})`, cards(byStatus(["open"])), "Нет открытых заказов")}
+    ${cabinetSection(`Завершенные (${byStatus(["completed"]).length})`, cards(byStatus(["completed"])), "Нет завершенных заказов")}
+    ${cabinetSection(`Отмененные (${byStatus(["canceled"]).length})`, cards(byStatus(["canceled"])), "Нет отмененных заказов")}
+    ${truncateHtml(tasks.length, state.myTasksTotal || tasks.length)}
+  `;
+}
+
+// Flip-карточка кабинета: front — кнопка-превью (запускает переворот), back — полный контент.
+// Обе стороны всегда в DOM: .is-flipped переключается напрямую в DOM (минуя re-render),
+// а полный re-render восстанавливает классы из cabinetOpenCard.
+function cabinetFlipCard(state, cardKey, title, icon, frontBadgesHtml, backHtml) {
+  const isFlipped = state.cabinetOpenCard === cardKey;
+  return `
+    <section class="cabinet-flip ${isFlipped ? "is-flipped" : ""}" data-card-key="${cardKey}">
+      <div class="cabinet-flip-inner">
+        <button
+          type="button"
+          class="cabinet-flip-face cabinet-flip-face--front"
+          data-action="toggle-cabinet-card"
+          data-card-key="${cardKey}"
+          aria-expanded="${isFlipped}"
+        >
+          <span class="cabinet-flip-icon" aria-hidden="true">${icon}</span>
+          <span class="cabinet-flip-title">${escapeHtml(title)}</span>
+          <span class="cabinet-flip-badges">${frontBadgesHtml}</span>
+          <span class="cabinet-flip-hint">Нажмите, чтобы перевернуть</span>
+        </button>
+        <div class="cabinet-flip-face cabinet-flip-face--back">
+          <div class="cabinet-flip-back-inner">
+            <div class="cabinet-flip-back-actions">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="close-cabinet-card">← Назад</button>
+            </div>
+            ${backHtml}
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 function renderCabinet(state) {
   const p = state.myProfile;
   const services = state.myServices || [];
   const activeCount = services.filter((s) => s.is_active).length;
+  const draft = state.profileDraft || {};
+  const draftValue = (field, fallback = "") =>
+    draft[field] !== undefined ? escapeHtml(draft[field]) : escapeHtml(fallback);
 
   const servicesHtml = !p
-    ? `<p style="color:var(--text-secondary); font-size:14px;">Сначала сохраните профиль исполнителя слева, чтобы добавлять анкеты услуг (до 3 активных).</p>`
+    ? `<p style="color:var(--text-secondary); font-size:14px;">Сначала сохраните профиль исполнителя, чтобы добавлять анкеты услуг (до 3 активных).</p>`
     : services.length
     ? services
         .map(
@@ -203,79 +395,103 @@ function renderCabinet(state) {
         .join("")
     : `<p style="color:var(--text-secondary); font-size:14px;">У вас пока нет анкет услуг. Добавьте первую!</p>`;
 
-  return `
-    <div class="cabinet-grid">
-      <section class="cabinet-panel">
-        <div class="cabinet-panel-header">
-          <h3>Профиль исполнителя</h3>
-          ${
-            p
-              ? `<div class="cabinet-header-actions">
-                   <span class="tag rating-badge">${formatRating(p.rating_avg, p.reviews_count)} • Заказов: ${p.completed_orders_count}</span>
-                   <button class="btn btn-secondary btn-sm" type="button" data-action="open-my-reviews">
-                     Мои отзывы (${Number(p.reviews_count || 0)})
-                   </button>
-                 </div>`
-              : `<span class="tag">Не создан</span>`
-          }
-        </div>
-        <form id="cabinetProfileForm">
-          <div class="form-group">
-            <label>Отображаемое имя *</label>
-            <input class="input" name="display_name" value="${escapeHtml(p?.display_name || state.user?.name || "")}" required />
-          </div>
-          <div class="form-group">
-            <label>Ссылка на аватар (http/https, необязательно)</label>
-            <input class="input" name="avatar_url" placeholder="https://..." value="${escapeHtml(p?.avatar_url || "")}" />
-          </div>
-          <div class="form-group">
-            <label>Город *</label>
-            <input class="input" name="city" value="${escapeHtml(p?.city || "Астрахань")}" required />
-          </div>
-          <div class="form-group">
-            <label>Район (необязательно)</label>
-            <input class="input" name="district" placeholder="Например: Советский" value="${escapeHtml(p?.district || "")}" />
-          </div>
-          <div class="form-group">
-            <label>Телефон для связи *</label>
-            <input class="input" name="contact_phone" placeholder="+79991234567" value="${escapeHtml(p?.contact_phone || state.user?.phone || "")}" required />
-          </div>
-          <div class="form-group">
-            <label>Telegram (необязательно)</label>
-            <input class="input" name="telegram" placeholder="@username" value="${escapeHtml(p?.telegram || "")}" />
-          </div>
-          <div class="form-group">
-            <label>О себе</label>
-            <textarea class="textarea" name="about" rows="3" placeholder="Расскажите об опыте и подходе к работе">${escapeHtml(p?.about || "")}</textarea>
-          </div>
-          <label class="switch-row">
-            <input type="checkbox" name="is_contacts_public" ${p ? (p.is_contacts_public ? "checked" : "") : "checked"} />
-            <span>Показывать мои контакты всем пользователям (иначе видны только после назначения на заказ)</span>
-          </label>
-          <button class="btn btn-primary" style="width:100%" type="submit">
-            ${p ? "Сохранить профиль" : "Создать профиль исполнителя"}
-          </button>
-          ${
-            p
-              ? `<button class="btn btn-danger-outline" style="width:100%; margin-top:10px;" type="button" id="btnDeleteMyProfile">
-                   Удалить анкету исполнителя
-                 </button>`
-              : ""
-          }
-        </form>
-      </section>
+  const myReviewsButtonHtml = p
+    ? `<button class="btn btn-secondary btn-sm" type="button" data-action="open-my-reviews">
+         Отзывы заказчиков (${Number(p.reviews_count || 0)})
+       </button>`
+    : "";
 
-      <section class="cabinet-panel">
-        <div class="cabinet-panel-header">
-          <h3>Мои анкеты услуг (${activeCount} из 3)</h3>
-          ${
-            p
-              ? `<button class="btn btn-primary btn-sm" id="btnAddService" ${activeCount >= 3 ? "disabled" : ""}>+ Добавить услугу</button>`
-              : ""
-          }
-        </div>
-        ${servicesHtml}
-      </section>
+  // Бейджи на лицевой стороне flip-карточек: только span-бейджи, без кнопок (они на обороте) —
+  // вложенные кнопки/блочные элементы внутри front-<button> недопустимы по спецификации HTML
+  const executorFrontBadgesHtml = p
+    ? `<span class="tag rating-badge">${formatRating(p.rating_avg, p.reviews_count)} • Заказов: ${p.completed_orders_count}</span>
+       <span class="tag">В работе ${countMyBidsActive(state)} · Откликов ${state.myBidsTotal || (state.myBids || []).length}</span>
+       <span class="tag">Услуги ${activeCount} из 3</span>`
+    : `<span class="tag">Не создан</span>`;
+
+  const customerFrontBadgesHtml = `
+    <span class="tag rating-badge">Заказчик: ${formatRating(customerRatingAvgOf(state), customerReviewsCountOf(state))}</span>
+    <span class="tag">Заказов ${state.myTasksTotal || (state.myTasks || []).length}</span>
+  `;
+
+  const executorBodyHtml = `
+    <div class="cabinet-header-actions">
+      ${myReviewsButtonHtml}
+    </div>
+    <form id="cabinetProfileForm">
+      <div class="form-group">
+        <label>Отображаемое имя *</label>
+        <input class="input" name="display_name" value="${draftValue("display_name", p?.display_name || state.user?.name || "")}" required />
+      </div>
+      <div class="form-group">
+        <label>Ссылка на аватар (http/https, необязательно)</label>
+        <input class="input" name="avatar_url" placeholder="https://..." value="${draftValue("avatar_url", p?.avatar_url || "")}" />
+      </div>
+      <div class="form-group">
+        <label>Город *</label>
+        <input class="input" name="city" value="${draftValue("city", p?.city || "Астрахань")}" required />
+      </div>
+      <div class="form-group">
+        <label>Район (необязательно)</label>
+        <input class="input" name="district" placeholder="Например: Советский" value="${draftValue("district", p?.district || "")}" />
+      </div>
+      <div class="form-group">
+        <label>Телефон для связи *</label>
+        <input class="input" name="contact_phone" placeholder="+79991234567" value="${draftValue("contact_phone", p?.contact_phone || state.user?.phone || "")}" required />
+      </div>
+      <div class="form-group">
+        <label>Telegram (необязательно)</label>
+        <input class="input" name="telegram" placeholder="@username" value="${draftValue("telegram", p?.telegram || "")}" />
+      </div>
+      <div class="form-group">
+        <label>О себе</label>
+        <textarea class="textarea" name="about" rows="3" placeholder="Расскажите об опыте и подходе к работе">${draftValue("about", p?.about || "")}</textarea>
+      </div>
+      <label class="switch-row">
+        <input type="checkbox" name="is_contacts_public" ${draft.is_contacts_public !== undefined ? (draft.is_contacts_public ? "checked" : "") : p ? (p.is_contacts_public ? "checked" : "") : "checked"} />
+        <span>Показывать мои контакты всем пользователям (иначе видны только после назначения на заказ)</span>
+      </label>
+      <button class="btn btn-primary" style="width:100%" type="submit">
+        ${p ? "Сохранить профиль" : "Создать профиль исполнителя"}
+      </button>
+      ${
+        p
+          ? `<button class="btn btn-danger-outline" style="width:100%; margin-top:10px;" type="button" id="btnDeleteMyProfile">
+               Удалить анкету исполнителя
+             </button>`
+          : ""
+      }
+    </form>
+    <div class="cabinet-section">
+      <div class="cabinet-section-title" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <h4 style="margin:0;">Мои анкеты и услуги (${activeCount} из 3)</h4>
+        ${
+          p
+            ? `<button class="btn btn-primary btn-sm" id="btnAddService" ${activeCount >= 3 ? "disabled" : ""}>+ Добавить услугу</button>`
+            : ""
+        }
+      </div>
+      ${servicesHtml}
+    </div>
+    <div class="cabinet-section">
+      <h4 class="cabinet-section-title">Мои отклики</h4>
+      ${renderMyBidsSections(state)}
+    </div>
+  `;
+
+  const customerBodyHtml = `
+    <div class="cabinet-header-actions">
+      <button class="btn btn-secondary btn-sm" type="button" data-action="open-my-customer-reviews">
+        Отзывы исполнителей (${customerReviewsCountOf(state)})
+      </button>
+    </div>
+    ${renderMyTasksSections(state)}
+  `;
+
+  return `
+    <div class="cabinet-grid ${state.cabinetOpenCard ? "has-open" : ""}">
+      ${cabinetFlipCard(state, "executor", "Профиль исполнителя", "🧰", executorFrontBadgesHtml, executorBodyHtml)}
+      ${cabinetFlipCard(state, "customer", "Профиль заказчика", "📋", customerFrontBadgesHtml, customerBodyHtml)}
     </div>
   `;
 }
@@ -337,11 +553,100 @@ function renderAdminUsers(state) {
   `;
 }
 
+// --- Flip-карточки кабинета: прямые DOM-манипуляции (минуя re-render) ---
+
+// Должно совпадать с длительностью transition у .cabinet-flip-inner в styles.css.
+// transitionend не используем: при prefers-reduced-motion (transition: none) он не сработает
+const FLIP_DURATION_MS = 500;
+
+function prefersReducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// Черновик формы профиля исполнителя снимаем с живого DOM (вызывать ДО любого re-render)
+function saveProfileDraftFromForm() {
+  const form = document.getElementById("cabinetProfileForm");
+  if (!form) return store.state.profileDraft;
+  const fd = new FormData(form);
+  return {
+    display_name: String(fd.get("display_name") || ""),
+    avatar_url: String(fd.get("avatar_url") || ""),
+    city: String(fd.get("city") || ""),
+    district: String(fd.get("district") || ""),
+    contact_phone: String(fd.get("contact_phone") || ""),
+    telegram: String(fd.get("telegram") || ""),
+    about: String(fd.get("about") || ""),
+    is_contacts_public: fd.get("is_contacts_public") === "on",
+  };
+}
+
+// Перевернуть карточку: классы напрямую, высоту inner анимируем к высоте оборота
+function flipCardOpen(card) {
+  const inner = card.querySelector(".cabinet-flip-inner");
+  const back = card.querySelector(".cabinet-flip-face--back");
+  const front = card.querySelector(".cabinet-flip-face--front");
+  const grid = card.closest(".cabinet-grid");
+  card.classList.add("is-flipped");
+  front.setAttribute("aria-expanded", "true");
+  if (grid) grid.classList.add("has-open");
+  // auto → px не интерполируется: фиксируем текущую высоту, форсируем reflow
+  // и только тогда задаём целевую (замеры после .is-flipped — на полной ширине)
+  inner.style.height = `${inner.offsetHeight}px`;
+  void inner.offsetHeight; // форсировать reflow
+  inner.style.height = `${back.offsetHeight}px`;
+}
+
+// Вернуть карточку в превью; inline-высоту сбрасываем после завершения анимации
+function flipCardClose(card) {
+  const inner = card.querySelector(".cabinet-flip-inner");
+  const front = card.querySelector(".cabinet-flip-face--front");
+  const grid = card.closest(".cabinet-grid");
+  // Сначала снимаем классы: возврат на полу-ширину перестраивает фронт,
+  // поэтому целевую высоту меряем уже после (чтение offsetHeight форсирует layout)
+  card.classList.remove("is-flipped");
+  front.setAttribute("aria-expanded", "false");
+  if (grid) grid.classList.remove("has-open");
+  inner.style.height = `${front.offsetHeight}px`;
+  window.setTimeout(() => {
+    if (!card.classList.contains("is-flipped")) inner.style.height = "";
+  }, FLIP_DURATION_MS);
+}
+
+// При resize перевёрнутая карточка пересчитывает высоту оборота (особенно переход через 640px)
+window.addEventListener("resize", () => {
+  const card = document.querySelector(".cabinet-flip.is-flipped");
+  if (!card) return;
+  const inner = card.querySelector(".cabinet-flip-inner");
+  const back = card.querySelector(".cabinet-flip-face--back");
+  inner.classList.add("no-anim");
+  inner.style.height = `${back.offsetHeight}px`;
+  requestAnimationFrame(() => inner.classList.remove("no-anim"));
+});
+
+// Восстановление высоты перевёрнутой карточки после полного re-render
+// (классы .is-flipped/.has-open и aria-expanded уже выставлены при рендере) — без анимации
+function restoreCabinetFlip(state) {
+  const openKey = state.cabinetOpenCard;
+  if (!openKey) return;
+  const card = document.querySelector(`.cabinet-flip[data-card-key="${openKey}"]`);
+  if (!card) return;
+  const inner = card.querySelector(".cabinet-flip-inner");
+  const back = card.querySelector(".cabinet-flip-face--back");
+  inner.classList.add("no-anim");
+  // Высоту меряем после layout: полная ширина карточки уже применена рендером
+  requestAnimationFrame(() => {
+    inner.style.height = `${back.offsetHeight}px`;
+    requestAnimationFrame(() => inner.classList.remove("no-anim"));
+  });
+}
+
 function renderGrid(state) {
   const grid = document.getElementById("contentGrid");
 
   if (state.activeTab === "cabinet") {
     grid.innerHTML = renderCabinet(state);
+    // Перевёрнутую карточку восстанавливаем без повтора анимации (классы уже из состояния)
+    restoreCabinetFlip(state);
     const profileForm = document.getElementById("cabinetProfileForm");
     if (profileForm) {
       profileForm.addEventListener("submit", async (e) => {
@@ -367,6 +672,7 @@ function renderGrid(state) {
             is_contacts_public: fd.get("is_contacts_public") === "on",
           });
           showToast("Профиль исполнителя сохранён!", "success");
+          store.setState({ profileDraft: null });
           loadData();
         } catch (err) {
           showToast(formatApiError(err), "error");
@@ -405,10 +711,65 @@ function renderGrid(state) {
   }
 }
 
+// --- Хэш-роутинг вкладок: текущий вид переживает F5 и работает через кнопки назад/вперёд ---
+const TAB_HASHES = {
+  tasks: "#/tasks",
+  masters: "#/masters",
+  cabinet: "#/cabinet",
+  admin: "#/admin",
+};
+
+function tabFromHash() {
+  return Object.keys(TAB_HASHES).find((tab) => TAB_HASHES[tab] === location.hash) || null;
+}
+
+function syncTabHash(state) {
+  const expected = TAB_HASHES[state.activeTab];
+  if (expected && location.hash !== expected) {
+    location.hash = expected;
+  }
+}
+
+window.addEventListener("hashchange", () => {
+  const tab = tabFromHash();
+  // Доступ проверяет loadData (кабинет/админ без прав редиректит на ленту)
+  if (tab && tab !== store.state.activeTab) {
+    store.setState({ activeTab: tab });
+    loadData();
+  }
+});
+
 store.subscribe((state) => {
   renderNavbar(state);
   renderGrid(state);
+  syncTabHash(state);
 });
+
+// Подтверждение действия кастомной модалкой вместо нативного confirm():
+// согласовано со стилем приложения, не блокирует поток и тестируемо автотестами.
+function confirmAction(message, { confirmText = "Подтвердить", danger = true } = {}) {
+  return new Promise((resolve) => {
+    modal.open(
+      "Подтверждение действия",
+      `
+      <p style="font-size:14px; color:var(--text-secondary); margin-bottom:16px; line-height:1.5;">${escapeHtml(message)}</p>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-secondary" id="confirmCancelBtn" style="flex:1;">Отмена</button>
+        <button type="button" class="btn ${danger ? "btn-danger-outline" : "btn-primary"}" id="confirmOkBtn" style="flex:1;">${escapeHtml(confirmText)}</button>
+      </div>
+    `,
+      { onClose: () => resolve(false) }
+    );
+
+    const finish = (result) => {
+      modal.onCloseCallback = null; // чтобы close() не резолвил обещание ложью
+      modal.close();
+      resolve(result);
+    };
+    document.getElementById("confirmCancelBtn").addEventListener("click", () => finish(false));
+    document.getElementById("confirmOkBtn").addEventListener("click", () => finish(true));
+  });
+}
 
 // --- Modals & Forms ---
 function formatApiError(err) {
@@ -469,10 +830,52 @@ function formatApiError(err) {
     ["master profile not found", "Профиль исполнителя не найден"],
     ["user is not allowed to modify this master profile or service", "У вас нет прав на изменение этого профиля или услуги"],
 
+    // Tasks — валидация
+    ["task title cannot be empty", "Укажите заголовок объявления"],
+    ["task title must be at least 5 characters long", "Заголовок должен содержать минимум 5 символов"],
+    ["task description cannot be empty", "Укажите подробное описание"],
+    ["task category cannot be empty", "Выберите категорию"],
+    ["invalid task category", "Некорректная категория"],
+    ["task budget cannot be negative", "Бюджет не может быть отрицательным"],
+    ["district must not exceed 100 characters", "Название района не может быть длиннее 100 символов"],
+    ["invalid phone format, expected +7XXXXXXXXXX", "Некорректный номер телефона. Формат: +7XXXXXXXXXX"],
+    ["work address must not exceed 255 characters", "Адрес не может быть длиннее 255 символов"],
+    ["cannot complete task without assigned master", "Нельзя завершить заказ без назначенного исполнителя"],
+    ["maximum 3 photos allowed per task", "К заказу можно прикрепить не более 3 фотографий"],
+    ["photo size exceeds 5 MB limit", "Фотография превышает лимит 5 МБ"],
+    ["photo file cannot be empty", "Файл фотографии пуст"],
+    ["unsupported photo format, allowed: jpg, png, webp", "Неподдерживаемый формат фото (JPG, PNG, WebP)"],
+
+    // Masters — валидация
+    ["master display name cannot be empty", "Укажите отображаемое имя"],
+    ["master display name must not exceed 120 characters", "Отображаемое имя не может быть длиннее 120 символов"],
+    ["city must not exceed 100 characters", "Название города не может быть длиннее 100 символов"],
+    ["telegram must not exceed 100 characters", "Имя Telegram не может быть длиннее 100 символов"],
+    ["avatar url must use http or https scheme", "Ссылка на аватар должна начинаться с http:// или https://"],
+    ["service title cannot be empty", "Укажите заголовок услуги"],
+    ["service title must be at least 5 characters long", "Заголовок услуги должен содержать минимум 5 символов"],
+    ["service title must not exceed 200 characters", "Заголовок услуги не может быть длиннее 200 символов"],
+    ["service category cannot be empty", "Выберите категорию услуги"],
+    ["invalid service category", "Некорректная категория услуги"],
+    ["service price cannot be negative", "Цена не может быть отрицательной"],
+    ["master contact phone cannot be empty", "Укажите телефон для связи"],
+    ["user already has a master profile", "Анкета исполнителя уже создана"],
+    ["master service not found", "Анкета услуги не найдена"],
+
     // Reviews
+    ["rating must be between 1 and 5", "Оценка должна быть от 1 до 5"],
+
+    // Reviews (существующие)
     ["review already exists for this task", "Отзыв по этому заказу уже оставлен"],
     ["review can only be left for completed tasks", "Отзыв можно оставить только по завершённому заказу"],
     ["user is not allowed to create or modify this review", "У вас нет прав на создание или изменение этого отзыва"],
+
+    // Customer reviews
+    ["customer review already exists for this task", "Отзыв о заказчике по этому заказу уже оставлен"],
+    ["customer review not found", "Отзыв о заказчике не найден"],
+    ["customer not found", "Заказчик не найден"],
+    ["executor cannot leave a customer review on their own task", "Нельзя оставить отзыв о заказчике на собственном заказе"],
+    ["comment must not exceed 2000 characters", "Комментарий не может быть длиннее 2000 символов"],
 
     // RBAC
     ["forbidden: insufficient permissions", "Недостаточно прав для выполнения действия"],
@@ -1083,7 +1486,7 @@ function openTaskFormModal(existingTask = null) {
 }
 
 function openTaskPhotosModal(taskId) {
-  const task = store.state.tasks.find((item) => item.id === Number(taskId));
+  const task = findTask(taskId);
   if (!task || !Array.isArray(task.photos) || task.photos.length === 0) {
     return;
   }
@@ -1327,7 +1730,17 @@ async function openMasterProfileModal(profileId) {
 
       <h4 style="margin:14px 0 8px;">Отзывы заказчиков (${reviews.length})</h4>
       ${reviewsHtml}
-    `
+    `,
+      {
+        // Закрытие профиля (не замена другой модалкой) возвращает к контексту
+        // открытия — например, к списку откликов, из которого профиль открыли
+        onClose: (replaced) => {
+          if (replaced) return;
+          const restore = profileModalRestore;
+          profileModalRestore = null;
+          restore?.();
+        },
+      }
     );
   } catch (err) {
     showToast(formatApiError(err), "error");
@@ -1352,8 +1765,17 @@ function formatReviewDate(rev) {
   return isEdited ? `${formatted} (изменён)` : formatted;
 }
 
-function renderReviewItem(rev, { showDeleteBtn = false, profileId = null } = {}) {
-  const authorName = escapeHtml(rev.author_name || `Заказчик #${rev.author_user_id}`);
+function renderReviewItem(
+  rev,
+  {
+    showDeleteBtn = false,
+    profileId = null,
+    authorFallbackLabel = "Заказчик",
+    deleteAction = "delete-review",
+    reopenUserId = null,
+  } = {}
+) {
+  const authorName = escapeHtml(rev.author_name || `${authorFallbackLabel} #${rev.author_user_id}`);
   const taskTitle = escapeHtml(rev.task_title || `Заказ #${rev.task_id}`);
   const categoryLabel = rev.task_category
     ? CATEGORY_LABELS[rev.task_category] || escapeHtml(rev.task_category)
@@ -1376,7 +1798,11 @@ function renderReviewItem(rev, { showDeleteBtn = false, profileId = null } = {})
       ${rev.comment ? `<div style="font-size:13px; color:var(--text-secondary); margin-bottom:${showDeleteBtn ? "8px" : "0"};">${escapeHtml(rev.comment)}</div>` : ""}
       ${
         showDeleteBtn
-          ? `<button class="btn btn-danger-outline btn-sm" type="button" data-action="delete-review" data-review-id="${rev.id}" data-profile-id="${escapeHtml(String(profileId || ""))}">
+          ? `<button class="btn btn-danger-outline btn-sm" type="button"
+               data-action="${escapeHtml(deleteAction)}"
+               data-review-id="${rev.id}"
+               ${profileId ? `data-profile-id="${escapeHtml(String(profileId))}"` : ""}
+               ${reopenUserId ? `data-reopen-user-id="${escapeHtml(String(reopenUserId))}"` : ""}>
                Удалить отзыв
              </button>`
           : ""
@@ -1394,7 +1820,7 @@ async function openMyReviewsModal() {
       : `<p style="font-size:14px; color:var(--text-secondary);">У вас пока нет отзывов.</p>`;
 
     modal.open(
-      `Мои отзывы (${list.length})`,
+      `Отзывы заказчиков (${list.length})`,
       `<div class="reviews-modal-list">${reviewsHtml}</div>`
     );
   } catch (err) {
@@ -1486,6 +1912,7 @@ async function openBidModal(taskId, taskTitle, triggerBtn = null) {
       });
       modal.close();
       showToast("Отклик отправлен заказчику!", "success");
+      loadData(); // обновит ленту: task.my_bid=true скроет кнопку «Откликнуться»
     } catch (err) {
       showToast(formatApiError(err), "error");
     } finally {
@@ -1501,7 +1928,7 @@ async function openBidModal(taskId, taskTitle, triggerBtn = null) {
 async function openViewBidsModal(taskId) {
   try {
     const bids = await api.listTaskBids(taskId);
-    const task = store.state.tasks.find((item) => item.id === Number(taskId));
+    const task = findTask(taskId);
     const canAssign = Boolean(
       task && store.state.user && task.author_id === store.state.user.id && task.status === "open"
     );
@@ -1520,13 +1947,13 @@ async function openViewBidsModal(taskId) {
             </div>
             ${b.comment ? `<p style="font-size:14px; color:var(--text-secondary); margin-bottom:10px;">${escapeHtml(b.comment)}</p>` : ""}
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button class="btn btn-secondary btn-sm" data-action="view-master-profile" data-master-profile-id="${b.master_profile_id}">
+              <button class="btn btn-secondary btn-sm" data-action="view-master-profile" data-master-profile-id="${b.master_profile_id}" data-reopen-bids="${taskId}">
                 Профиль исполнителя
               </button>
               ${
                 canAssign
                   ? `<button class="btn btn-primary btn-sm" data-assign-task="${taskId}" data-assign-master="${b.master_profile_id}">
-                       Выбрать исполнителем
+                       Выбрать исполнителя
                      </button>`
                   : ""
               }
@@ -1540,6 +1967,17 @@ async function openViewBidsModal(taskId) {
 
     document.querySelectorAll("[data-assign-master]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        // Значимое действие — подтверждаем, как остальные деструктивные/необратимые
+        const taskTitle = findTask(btn.dataset.assignTask)?.title || `#${btn.dataset.assignTask}`;
+        const approved = await confirmAction(
+          `Назначить исполнителем на заказ «${taskTitle}»? Отменить назначение будет нельзя.`,
+          { confirmText: "Назначить", danger: false }
+        );
+        // confirmAction заменяет модалку откликов — возвращаем её после отмены
+        if (!approved) {
+          await openViewBidsModal(btn.dataset.assignTask);
+          return;
+        }
         try {
           await api.assignMaster(btn.dataset.assignTask, btn.dataset.assignMaster);
           modal.close();
@@ -1574,7 +2012,7 @@ function openReviewFormModal(taskId, existingReview = null) {
       </div>
       <div class="form-group">
         <label>Комментарий</label>
-        <textarea class="textarea" name="comment" rows="3" placeholder="Поделитесь впечатлением о выполненной работе">${isEdit ? escapeHtml(existingReview.comment || "") : ""}</textarea>
+        <textarea class="textarea" name="comment" rows="3" maxlength="2000" placeholder="Поделитесь впечатлением о выполненной работе">${isEdit ? escapeHtml(existingReview.comment || "") : ""}</textarea>
       </div>
       <button class="btn btn-primary" style="width:100%" type="submit">${isEdit ? "Сохранить отзыв" : "Опубликовать отзыв"}</button>
     </form>
@@ -1603,6 +2041,129 @@ function openReviewFormModal(taskId, existingReview = null) {
       showToast(formatApiError(err), "error");
     }
   });
+}
+
+async function loadMyCustomerReviews() {
+  try {
+    const data = await api.getMyCustomerReviews();
+    // Данные нужны только модалкам — обновляем стор «тихо», чтобы не ломать анимацию флипа
+    store.setState({ myCustomerReviews: data }, { silent: true });
+  } catch (err) {
+    showToast(formatApiError(err), "error");
+  }
+}
+
+function openCustomerReviewFormModal(taskId, existingReview = null) {
+  const isEdit = Boolean(existingReview);
+  const currentRating = isEdit ? Number(existingReview.rating) : 5;
+  const ratingOptions = [5, 4, 3, 2, 1]
+    .map((val) => `<option value="${val}"${val === currentRating ? " selected" : ""}>${"★".repeat(val)} (${val})</option>`)
+    .join("");
+
+  modal.open(
+    isEdit ? "Редактировать отзыв о заказчике" : "Оставить отзыв о заказчике",
+    `
+    <form id="customerReviewForm">
+      <div class="form-group">
+        <label>Оценка *</label>
+        <select class="input" name="rating" required>
+          ${ratingOptions}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Комментарий</label>
+        <textarea class="textarea" name="comment" rows="3" maxlength="2000" placeholder="Поделитесь впечатлением о заказчике">${isEdit ? escapeHtml(existingReview.comment || "") : ""}</textarea>
+      </div>
+      <button class="btn btn-primary" style="width:100%" type="submit">${isEdit ? "Сохранить отзыв" : "Опубликовать отзыв"}</button>
+    </form>
+  `
+  );
+
+  document.getElementById("customerReviewForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = {
+      rating: Number(fd.get("rating")),
+      comment: (fd.get("comment") || "").trim(),
+    };
+
+    try {
+      if (isEdit) {
+        await api.updateCustomerReview(existingReview.id, payload);
+        showToast("Отзыв о заказчике обновлён!", "success");
+      } else {
+        await api.createCustomerReview(taskId, payload);
+        showToast("Отзыв о заказчике опубликован!", "success");
+      }
+      modal.close();
+      store.setState({ myCustomerReviews: null });
+      loadData();
+    } catch (err) {
+      showToast(formatApiError(err), "error");
+    }
+  });
+}
+
+async function openMyCustomerReviewsModal() {
+  try {
+    if (!store.state.myCustomerReviews) {
+      await loadMyCustomerReviews();
+    }
+    const data = store.state.myCustomerReviews;
+    const reviews = Array.isArray(data?.reviews) ? data.reviews : [];
+    const reviewsHtml = reviews.length
+      ? reviews
+          .map((rev) =>
+            renderReviewItem(rev, {
+              authorFallbackLabel: "Исполнитель",
+              deleteAction: "delete-customer-review",
+            })
+          )
+          .join("")
+      : `<p style="font-size:14px; color:var(--text-secondary);">О вас пока нет отзывов от исполнителей.</p>`;
+
+    modal.open(
+      `Отзывы исполнителей (${reviews.length})`,
+      `<div class="reviews-modal-list">${reviewsHtml}</div>`
+    );
+  } catch (err) {
+    showToast(formatApiError(err), "error");
+  }
+}
+
+// Публичная модалка «Отзывы о заказчике» (доступна и гостям)
+async function openCustomerReviewsModal(userId) {
+  try {
+    const data = await api.listCustomerReviews(userId);
+    const reviews = Array.isArray(data?.reviews) ? data.reviews : [];
+    const customer = data?.customer || {};
+    const modAccess = isModOrAdmin(store.state.user);
+
+    const reviewsHtml = reviews.length
+      ? reviews
+          .map((rev) =>
+            renderReviewItem(rev, {
+              authorFallbackLabel: "Исполнитель",
+              deleteAction: "delete-customer-review",
+              showDeleteBtn: modAccess,
+              reopenUserId: userId,
+            })
+          )
+          .join("")
+      : `<p style="font-size:13px; color:var(--text-secondary);">Отзывов о заказчике пока нет.</p>`;
+
+    modal.open(
+      `Отзывы о заказчике ${customer.name ? escapeHtml(customer.name) : `#${userId}`}`,
+      `
+      <div class="profile-stats">
+        <span class="tag rating-badge">${escapeHtml(formatRating(customer.customer_rating_avg, customer.customer_reviews_count))}</span>
+      </div>
+      <div class="reviews-modal-list">${reviewsHtml}</div>
+    `
+    );
+  } catch (err) {
+    showToast(formatApiError(err), "error");
+  }
 }
 
 // --- Global Event Delegation ---
@@ -1635,7 +2196,7 @@ document.addEventListener("click", async (e) => {
   } else if (target.id === "btnAddService") {
     openServiceFormModal();
   } else if (target.id === "btnDeleteMyProfile") {
-    if (!confirm("Вы уверены, что хотите удалить свою анкету исполнителя?")) {
+    if (!(await confirmAction("Вы уверены, что хотите удалить свою анкету исполнителя?", { confirmText: "Удалить" }))) {
       return;
     }
     try {
@@ -1655,9 +2216,66 @@ document.addEventListener("click", async (e) => {
     });
     loadData();
   } else if (target.dataset.action === "view-master-profile") {
+    // Из модалки откликов: закрытие профиля вернёт список откликов
+    profileModalRestore = target.dataset.reopenBids
+      ? () => openViewBidsModal(target.dataset.reopenBids)
+      : null;
     openMasterProfileModal(target.dataset.masterProfileId);
   } else if (target.dataset.action === "open-my-reviews") {
     openMyReviewsModal();
+  } else if (target.dataset.action === "toggle-cabinet-card") {
+    const card = target.closest(".cabinet-flip");
+    if (!card) return;
+    const cardKey = target.dataset.cardKey;
+    // Переворот делаем напрямую в DOM; setState «тихий», иначе полный re-render сломает CSS-анимацию
+    flipCardOpen(card);
+    store.setState({ cabinetOpenCard: cardKey }, { silent: true });
+    if (cardKey === "customer" && store.state.myCustomerReviews === null) {
+      loadMyCustomerReviews();
+    }
+    card.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+  } else if (target.dataset.action === "close-cabinet-card") {
+    const card = target.closest(".cabinet-flip");
+    if (!card) return;
+    // Перед закрытием фиксируем введённый черновик формы (для будущих перерендеров)
+    const profileDraft = saveProfileDraftFromForm();
+    flipCardClose(card);
+    store.setState({ cabinetOpenCard: null, profileDraft }, { silent: true });
+  } else if (target.dataset.action === "open-my-customer-reviews") {
+    openMyCustomerReviewsModal();
+  } else if (target.dataset.action === "view-customer-reviews") {
+    openCustomerReviewsModal(target.dataset.userId);
+  } else if (target.dataset.action === "create-customer-review") {
+    openCustomerReviewFormModal(Number(target.dataset.taskId));
+  } else if (target.dataset.action === "edit-customer-review") {
+    const task = findTask(target.dataset.taskId);
+    if (task?.my_customer_review) {
+      openCustomerReviewFormModal(task.id, task.my_customer_review);
+    }
+  } else if (target.dataset.action === "delete-customer-review") {
+    const reopenUserId = target.dataset.reopenUserId;
+    const approved = await confirmAction("Удалить этот отзыв о заказчике?", { confirmText: "Удалить" });
+    if (reopenUserId) {
+      await openCustomerReviewsModal(reopenUserId); // возвращаем модалку отзывов и после отмены
+    }
+    if (!approved) {
+      return;
+    }
+    try {
+      await api.deleteCustomerReview(target.dataset.reviewId);
+      showToast("Отзыв о заказчике удалён");
+      store.setState({ myCustomerReviews: null });
+      if (reopenUserId) {
+        await openCustomerReviewsModal(reopenUserId);
+      }
+      loadData();
+    } catch (err) {
+      if (err?.status === 403) {
+        modal.close();
+        await handleForbiddenSync(err);
+      }
+      showToast(formatApiError(err), "error");
+    }
   } else if (target.dataset.action === "edit-service") {
     const svcId = Number(target.dataset.serviceId);
     const svc = (store.state.myServices || []).find((item) => item.id === svcId);
@@ -1665,7 +2283,7 @@ document.addEventListener("click", async (e) => {
       openServiceFormModal(svc);
     }
   } else if (target.dataset.action === "delete-service") {
-    if (!confirm("Удалить эту анкету услуги?")) {
+    if (!(await confirmAction("Удалить эту анкету услуги?", { confirmText: "Удалить" }))) {
       return;
     }
     try {
@@ -1682,7 +2300,7 @@ document.addEventListener("click", async (e) => {
       openServiceFormModal(svc, { isModeration: true });
     }
   } else if (target.dataset.action === "delete-any-service") {
-    if (!confirm("Удалить эту анкету услуги исполнителя?")) {
+    if (!(await confirmAction("Удалить эту анкету услуги исполнителя?", { confirmText: "Удалить" }))) {
       return;
     }
     try {
@@ -1706,10 +2324,12 @@ document.addEventListener("click", async (e) => {
       });
     }
   } else if (target.dataset.action === "delete-profile-service") {
-    if (!confirm("Удалить эту анкету услуги исполнителя?")) {
+    const profileId = target.dataset.profileId;
+    const approved = await confirmAction("Удалить эту анкету услуги исполнителя?", { confirmText: "Удалить" });
+    if (!approved) {
+      await openMasterProfileModal(profileId); // возвращаем модалку профиля и после отмены
       return;
     }
-    const profileId = target.dataset.profileId;
     try {
       await api.deleteMasterService(target.dataset.serviceId);
       showToast("Анкета услуги удалена", "success");
@@ -1730,18 +2350,18 @@ document.addEventListener("click", async (e) => {
     openViewBidsModal(target.dataset.taskId);
   } else if (target.dataset.action === "edit-task") {
     const taskId = Number(target.dataset.taskId);
-    const task = store.state.tasks.find((item) => item.id === taskId);
+    const task = findTask(taskId);
     if (task) {
       openTaskFormModal(task);
     }
   } else if (target.dataset.action === "delete-task") {
     const taskId = Number(target.dataset.taskId);
-    const task = store.state.tasks.find((item) => item.id === taskId);
+    const task = findTask(taskId);
     const isModDelete = task && store.state.user && task.author_id !== store.state.user.id;
     const msg = isModDelete
       ? "Вы удаляете чужое объявление как модератор. Это действие необратимо. Продолжить?"
       : "Вы уверены, что хотите удалить это объявление?";
-    if (!confirm(msg)) {
+    if (!(await confirmAction(msg, { confirmText: "Удалить" }))) {
       return;
     }
     try {
@@ -1770,12 +2390,12 @@ document.addEventListener("click", async (e) => {
     }
   } else if (target.dataset.action === "cancel-task") {
     const taskId = Number(target.dataset.taskId);
-    const task = store.state.tasks.find((item) => item.id === taskId);
+    const task = findTask(taskId);
     const isModCancel = task && store.state.user && task.author_id !== store.state.user.id;
     const confirmMsg = isModCancel
       ? "Вы отменяете чужое объявление как модератор. Продолжить?"
       : "Вы уверены, что хотите отменить это объявление?";
-    if (!confirm(confirmMsg)) {
+    if (!(await confirmAction(confirmMsg, { confirmText: "Отменить заказ" }))) {
       return;
     }
     try {
@@ -1790,15 +2410,19 @@ document.addEventListener("click", async (e) => {
     openReviewFormModal(Number(target.dataset.taskId));
   } else if (target.dataset.action === "edit-review") {
     const taskId = Number(target.dataset.taskId);
-    const task = store.state.tasks.find((item) => item.id === taskId);
+    const task = findTask(taskId);
     if (task?.my_review) {
       openReviewFormModal(taskId, task.my_review);
     }
   } else if (target.dataset.action === "delete-review") {
-    if (!confirm("Удалить этот отзыв?")) {
+    const profileId = target.dataset.profileId;
+    const approved = await confirmAction("Удалить этот отзыв?", { confirmText: "Удалить" });
+    if (profileId) {
+      await openMasterProfileModal(profileId); // возвращаем модалку профиля и после отмены
+    }
+    if (!approved) {
       return;
     }
-    const profileId = target.dataset.profileId;
     try {
       await api.deleteReview(target.dataset.reviewId);
       showToast("Отзыв удалён");
@@ -1822,7 +2446,7 @@ document.addEventListener("click", async (e) => {
       role === "moderator"
         ? "Назначить этого пользователя модератором?"
         : "Снять права модератора с этого пользователя?";
-    if (!confirm(confirmText)) {
+    if (!(await confirmAction(confirmText, { confirmText: "Сохранить", danger: false }))) {
       return;
     }
     try {
@@ -1857,5 +2481,10 @@ async function validateSessionOnStartup() {
 (async function initApp() {
   renderNavbar(store.state);
   await validateSessionOnStartup();
+  // Восстанавливаем вкладку из URL (#/cabinet и т.п.); доступ проверит loadData
+  const initialTab = tabFromHash();
+  if (initialTab && initialTab !== store.state.activeTab) {
+    store.setState({ activeTab: initialTab });
+  }
   await loadData();
 })();

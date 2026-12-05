@@ -3,6 +3,8 @@ package bid
 import (
 	"strings"
 	"time"
+
+	"bboard/internal/domain/task"
 )
 
 // Bid представляет отклик мастера (task_responses) на объявление заказчика.
@@ -20,6 +22,9 @@ type Bid struct {
 	MasterRatingAvg            float64
 	MasterReviewsCount         int
 	MasterCompletedOrdersCount int
+
+	// Задача, на которую оставлен отклик (заполняется при чтении списков)
+	Task *task.Task
 }
 
 // NewBid создаёт и валидирует новый отклик мастера.

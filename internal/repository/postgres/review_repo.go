@@ -159,8 +159,8 @@ func (r *ReviewRepo) scanReview(row pgx.Row) (*review.Review, error) {
 }
 
 func (r *ReviewRepo) ListByMasterProfileID(ctx context.Context, masterProfileID int64, limit, offset int) ([]*review.Review, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 50
+	if limit <= 0 || limit > 500 {
+		limit = 500
 	}
 	if offset < 0 {
 		offset = 0
@@ -273,7 +273,12 @@ func mapReviewPgError(err error, action string) error {
 		case "23503":
 			return review.ErrInvalidTaskID
 		case "23514":
-			return review.ErrInvalidRating
+			switch pgErr.ConstraintName {
+			case "ck_master_reviews_comment":
+				return review.ErrCommentTooLong
+			default:
+				return review.ErrInvalidRating
+			}
 		}
 	}
 	return fmt.Errorf("%s: %w", action, err)

@@ -127,20 +127,27 @@ func main() {
 
 	createBidUC := bid.NewCreateBidUseCase(bidRepo, taskRepo, masterRepo, log)
 	listBidsUC := bid.NewListBidsUseCase(bidRepo, taskRepo, log)
+	listMyTasksUC := task.NewListMyTasksUseCase(taskRepo, log)
+	listMyBidsUC := bid.NewListMyBidsUseCase(bidRepo, taskRepo, masterRepo, log)
 
 	createReviewUC := review.NewCreateReviewUseCase(reviewRepo, taskRepo, log)
 	updateReviewUC := review.NewUpdateReviewUseCase(reviewRepo, log)
 	deleteReviewUC := review.NewDeleteReviewUseCase(reviewRepo, log)
+
+	createCustomerReviewUC := review.NewCreateCustomerReviewUseCase(reviewRepo, taskRepo, masterRepo, log)
+	updateCustomerReviewUC := review.NewUpdateCustomerReviewUseCase(reviewRepo, log)
+	deleteCustomerReviewUC := review.NewDeleteCustomerReviewUseCase(reviewRepo, log)
+	listCustomerReviewsUC := review.NewListCustomerReviewsUseCase(reviewRepo, log)
 
 	listUsersUC := admin.NewListUsersUseCase(userRepo, log)
 	updateUserRoleUC := admin.NewUpdateUserRoleUseCase(userRepo, log)
 
 	// 7. Собираем слой доставки (Delivery / HTTP)
 	authHandler := deliveryHTTP.NewAuthHandler(sendRegisterCodeUC, registerUC, sendPasswordResetCodeUC, confirmPasswordResetUC, loginUC, refreshUC, logoutUC, userRepo, cfg.RefreshTokenTTL, cfg.IsProd, log)
-	taskHandler := deliveryHTTP.NewTaskHandler(createTaskUC, listTasksUC, updateTaskUC, deleteTaskUC, assignMasterUC, markCompletedUC, completeTaskUC, cancelTaskUC, uploadPhotosUC, deletePhotoUC, taskRepo, masterRepo, reviewRepo, log)
+	taskHandler := deliveryHTTP.NewTaskHandler(createTaskUC, listTasksUC, updateTaskUC, deleteTaskUC, assignMasterUC, markCompletedUC, completeTaskUC, cancelTaskUC, uploadPhotosUC, deletePhotoUC, listMyTasksUC, taskRepo, masterRepo, reviewRepo, bidRepo, log)
 	masterHandler := deliveryHTTP.NewMasterHandler(upsertProfileUC, getMyProfileUC, getPublicProfileUC, listMyReviewsUC, deleteMyProfileUC, createServiceUC, updateServiceUC, deleteServiceUC, listServicesUC, log)
-	bidHandler := deliveryHTTP.NewBidHandler(createBidUC, listBidsUC, log)
-	reviewHandler := deliveryHTTP.NewReviewHandler(createReviewUC, updateReviewUC, deleteReviewUC, log)
+	bidHandler := deliveryHTTP.NewBidHandler(createBidUC, listBidsUC, listMyBidsUC, taskRepo, reviewRepo, log)
+	reviewHandler := deliveryHTTP.NewReviewHandler(createReviewUC, updateReviewUC, deleteReviewUC, createCustomerReviewUC, updateCustomerReviewUC, deleteCustomerReviewUC, listCustomerReviewsUC, log)
 	adminHandler := deliveryHTTP.NewAdminHandler(listUsersUC, updateUserRoleUC, log)
 	router := deliveryHTTP.NewRouter(authHandler, taskHandler, masterHandler, bidHandler, reviewHandler, adminHandler, jwtManager, userRepo, cfg.UploadDir, log)
 

@@ -16,6 +16,13 @@ class Store {
       masters: [],
       myProfile: null,
       myServices: [],
+      myTasks: [],
+      myTasksTotal: 0,
+      myBids: [],
+      myBidsTotal: 0,
+      myCustomerReviews: null, // отзывы о заказчике: null = ещё не загружались (лениво)
+      cabinetOpenCard: null, // null | "executor" | "customer" — перевёрнутая flip-карточка кабинета
+      profileDraft: null, // черновик формы профиля исполнителя (переживает перерендеры)
       adminUsers: [],
       adminSearch: "",
       loading: false,
@@ -28,8 +35,11 @@ class Store {
     return () => this.listeners.delete(listener);
   }
 
-  setState(patch) {
+  // silent: обновить состояние без уведомления подписчиков (без re-render) —
+  // используется flip-карточками кабинета, которые переключают классы напрямую в DOM
+  setState(patch, options = {}) {
     this.state = { ...this.state, ...patch };
+    if (options.silent) return;
     this.listeners.forEach((fn) => fn(this.state));
   }
 
@@ -46,6 +56,13 @@ class Store {
       user: null,
       myProfile: null,
       myServices: [],
+      myTasks: [],
+      myTasksTotal: 0,
+      myBids: [],
+      myBidsTotal: 0,
+      myCustomerReviews: null,
+      cabinetOpenCard: null,
+      profileDraft: null,
       adminUsers: [],
       adminSearch: "",
       activeTab: shouldResetTab ? "tasks" : this.state.activeTab,

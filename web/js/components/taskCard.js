@@ -1,4 +1,5 @@
 import { CATEGORY_LABELS } from "../constants/categories.js";
+import { escapeHtml, formatRating } from "../utils.js";
 
 const STATUS_LABELS = {
   open: "Открыта",
@@ -8,16 +9,7 @@ const STATUS_LABELS = {
   canceled: "Отменена",
 };
 
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-export function renderTaskCard(task, currentUser) {
+export function renderTaskCard(task, currentUser, options = {}) {
   const isAuthor = Boolean(currentUser && currentUser.id === task.author_id);
   const isModeratorOrAdmin = Boolean(
     currentUser && (currentUser.role === "moderator" || currentUser.role === "admin")
@@ -43,7 +35,8 @@ export function renderTaskCard(task, currentUser) {
         </button>
       `;
     }
-    if (!isAuthor && !isGuest) {
+    // my_bid приходит с сервера: у текущего исполнителя уже есть отклик на этот заказ
+    if (!isAuthor && !isGuest && !options.hideBidButton && !task.my_bid) {
       actionsHtml += `
         <button class="btn btn-primary btn-sm" data-action="open-bid" data-task-id="${task.id}" data-task-title="${escapeHtml(task.title)}">
           Откликнуться
@@ -134,6 +127,24 @@ export function renderTaskCard(task, currentUser) {
         `;
       }
     }
+    if (task.is_assigned_to_me) {
+      if (task.my_customer_review) {
+        actionsHtml += `
+          <button class="btn btn-secondary btn-sm" data-action="edit-customer-review" data-task-id="${task.id}">
+            Редактировать отзыв о заказчике
+          </button>
+          <button class="btn btn-danger-outline btn-sm" data-action="delete-customer-review" data-review-id="${task.my_customer_review.id}">
+            Удалить отзыв о заказчике
+          </button>
+        `;
+      } else {
+        actionsHtml += `
+          <button class="btn btn-primary btn-sm" data-action="create-customer-review" data-task-id="${task.id}">
+            Оставить отзыв о заказчике
+          </button>
+        `;
+      }
+    }
     if (isModeratorOrAdmin) {
       actionsHtml += `
         <button class="btn btn-danger-outline btn-sm" data-action="delete-task" data-task-id="${task.id}">
@@ -186,9 +197,30 @@ export function renderTaskCard(task, currentUser) {
     `;
   }
 
+  let customerReviewHtml = "";
+  if (task.my_customer_review) {
+    // Исполнитель видит свой отзыв, заказчик («мои заказы») — отзыв о себе
+    const customerReviewLabel = task.is_assigned_to_me
+      ? "Ваш отзыв о заказчике:"
+      : "Отзыв исполнителя о вас:";
+    customerReviewHtml = `
+      <div class="task-review-box">
+        <div><strong>${customerReviewLabel}</strong> ★ ${Number(task.my_customer_review.rating)}/5</div>
+        ${task.my_customer_review.comment ? `<div style="margin-top:4px;">${escapeHtml(task.my_customer_review.comment)}</div>` : ""}
+      </div>
+    `;
+  }
+
   const locationText = task.district
     ? `${escapeHtml(task.city || "Город не указан")}, р-н ${escapeHtml(task.district)}`
     : escapeHtml(task.city || "Город не указан");
+
+  // Публичный рейтинг заказчика; клик открывает список отзывов о нём
+  const customerBadgeHtml = task.customer_reviews_count
+    ? `<button type="button" class="tag rating-badge customer-rating-badge" data-action="view-customer-reviews" data-user-id="${task.author_id}" title="Показать отзывы о заказчике">
+         Заказчик: ${escapeHtml(formatRating(task.customer_rating_avg, task.customer_reviews_count))}
+       </button>`
+    : "";
 
   return `
     <article class="card">
@@ -201,11 +233,13 @@ export function renderTaskCard(task, currentUser) {
         <p class="card-desc">${escapeHtml(task.description)}</p>
         ${contactInfoHtml}
         ${reviewHtml}
+        ${customerReviewHtml}
       </div>
 
       <div>
         <div class="card-meta">
           <span>📍 ${locationText} • ID #${task.id}</span>
+          ${customerBadgeHtml}
           <span class="price">${Number(task.budget).toLocaleString("ru-RU")} ₽</span>
         </div>
         ${actionsHtml ? `<div class="card-actions">${actionsHtml}</div>` : ""}

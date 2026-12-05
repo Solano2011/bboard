@@ -58,6 +58,12 @@ type Task struct {
 	Status           Status
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+
+	// Read-поля, заполняемые при чтении списков и деталей (в INSERT/UPDATE не участвуют)
+	AuthorName                string  // имя заказчика из users
+	AssignedMasterDisplayName string  // display_name исполнителя из master_profiles
+	CustomerRatingAvg         float64 // публичный рейтинг заказчика (агрегат customer_reviews в users)
+	CustomerReviewsCount      int     // количество отзывов о заказчике
 }
 
 type taskFields struct {

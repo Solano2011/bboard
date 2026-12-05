@@ -5,6 +5,7 @@ import "errors"
 var (
 	ErrInvalidTaskID       = errors.New("task id must be positive")
 	ErrInvalidMasterID     = errors.New("master profile id must be positive")
+	ErrInvalidActor        = errors.New("actor user id must be positive")
 	ErrInvalidPrice        = errors.New("proposed price cannot be negative")
 	ErrBidAlreadyExists    = errors.New("master has already submitted a response for this task")
 	ErrSelfBidNotAllowed   = errors.New("task author cannot submit a response on their own task")

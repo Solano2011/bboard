@@ -252,6 +252,36 @@ class HttpClient {
     return this.request(`/reviews/${reviewId}`, { method: "DELETE" });
   }
 
+  // Мои заказы и мои отклики
+  listMyTasks() {
+    return this.request("/tasks/mine");
+  }
+
+  listMyBids() {
+    return this.request("/bids/mine");
+  }
+
+  // Отзывы о заказчиках
+  createCustomerReview(taskId, payload) {
+    return this.request(`/tasks/${taskId}/customer-review`, { method: "POST", body: payload });
+  }
+
+  updateCustomerReview(reviewId, payload) {
+    return this.request(`/customer-reviews/${reviewId}`, { method: "PUT", body: payload });
+  }
+
+  deleteCustomerReview(reviewId) {
+    return this.request(`/customer-reviews/${reviewId}`, { method: "DELETE" });
+  }
+
+  getMyCustomerReviews() {
+    return this.request("/customer-profile/me/reviews");
+  }
+
+  listCustomerReviews(userId) {
+    return this.request(`/users/${userId}/customer-reviews`);
+  }
+
   // Admin
   listAdminUsers({ search = "", limit = 50, offset = 0 } = {}) {
     return this.request("/admin/users", { query: { search, limit, offset } });

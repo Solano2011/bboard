@@ -115,7 +115,7 @@ type catalogServiceResponse struct {
 }
 
 type myProfileResponse struct {
-	Profile  masterProfileResponse   `json:"profile"`
+	Profile  *masterProfileResponse  `json:"profile"` // null, если анкета ещё не создана
 	Services []masterServiceResponse `json:"services"`
 }
 
@@ -127,6 +127,8 @@ type publicProfileResponse struct {
 }
 
 // GetMyProfile обрабатывает GET /api/v1/master-profile/me.
+// Отсутствие анкеты — нормальное состояние кабинета: возвращаем
+// 200 {profile: null, services: []}, а не 404, чтобы не шуметь ошибками в UI.
 func (h *MasterHandler) GetMyProfile(w http.ResponseWriter, r *http.Request) {
 	userID, ok := middleware.UserIDFromContext(r.Context())
 	if !ok {
@@ -136,6 +138,10 @@ func (h *MasterHandler) GetMyProfile(w http.ResponseWriter, r *http.Request) {
 
 	out, err := h.getMyProfileUC.Execute(r.Context(), userID)
 	if err != nil {
+		if errors.Is(err, master.ErrProfileNotFound) {
+			writeJSON(w, http.StatusOK, myProfileResponse{Services: []masterServiceResponse{}})
+			return
+		}
 		h.handleDomainError(w, err)
 		return
 	}
@@ -145,8 +151,9 @@ func (h *MasterHandler) GetMyProfile(w http.ResponseWriter, r *http.Request) {
 		services = append(services, mapServiceToResponse(s))
 	}
 
+	profileResp := mapProfileToResponse(out.Profile)
 	writeJSON(w, http.StatusOK, myProfileResponse{
-		Profile:  mapProfileToResponse(out.Profile),
+		Profile:  &profileResp,
 		Services: services,
 	})
 }
