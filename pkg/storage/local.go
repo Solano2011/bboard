@@ -42,18 +42,39 @@ func (s *LocalPhotoStorage) Save(_ context.Context, taskID int64, ext string, da
 		return "", fmt.Errorf("generate random photo filename: %w", err)
 	}
 
-	relKey := fmt.Sprintf("tasks/%d/%s%s", taskID, hex.EncodeToString(rnd), ext)
+	return s.saveObject(fmt.Sprintf("tasks/%d/%s%s", taskID, hex.EncodeToString(rnd), ext), data)
+}
+
+// SaveAvatar записывает байты изображения в avatars/<userID>/<random><ext> и возвращает относительный storage_key.
+func (s *LocalPhotoStorage) SaveAvatar(_ context.Context, userID int64, ext string, data []byte) (string, error) {
+	if userID <= 0 {
+		return "", fmt.Errorf("invalid user id for storage: %d", userID)
+	}
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+
+	rnd := make([]byte, 16)
+	if _, err := rand.Read(rnd); err != nil {
+		return "", fmt.Errorf("generate random avatar filename: %w", err)
+	}
+
+	return s.saveObject(fmt.Sprintf("avatars/%d/%s%s", userID, hex.EncodeToString(rnd), ext), data)
+}
+
+// saveObject пишет файл по относительному storage_key с проверкой границ директории.
+func (s *LocalPhotoStorage) saveObject(relKey string, data []byte) (string, error) {
 	fullPath, err := s.resolveSafePath(relKey)
 	if err != nil {
 		return "", err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
-		return "", fmt.Errorf("create task upload dir: %w", err)
+		return "", fmt.Errorf("create upload dir: %w", err)
 	}
 
 	if err := os.WriteFile(fullPath, data, 0o644); err != nil {
-		return "", fmt.Errorf("write photo file: %w", err)
+		return "", fmt.Errorf("write upload file: %w", err)
 	}
 
 	return relKey, nil
@@ -69,6 +90,11 @@ func (s *LocalPhotoStorage) Delete(_ context.Context, storageKey string) error {
 		return fmt.Errorf("remove photo file: %w", err)
 	}
 	return nil
+}
+
+// DeleteAvatar удаляет файл аватара по относительному storage_key.
+func (s *LocalPhotoStorage) DeleteAvatar(ctx context.Context, storageKey string) error {
+	return s.Delete(ctx, storageKey)
 }
 
 // DeleteTaskDir удаляет директорию uploads/tasks/<taskID> со всеми файлами.

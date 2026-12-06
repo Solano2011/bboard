@@ -16,9 +16,9 @@ type Bid struct {
 	Comment         string // Опциональный сопроводительный текст от мастера
 	CreatedAt       time.Time
 
-	// Краткая информация о профиле мастера для списка откликов (заполняется при чтении)
-	MasterDisplayName          string
-	MasterAvatarURL            string
+	// Краткая информация об аккаунте исполнителя для списка откликов (заполняется при чтении)
+	MasterName                 string
+	MasterAvatarPath           string
 	MasterRatingAvg            float64
 	MasterReviewsCount         int
 	MasterCompletedOrdersCount int

@@ -97,7 +97,7 @@ func (r *ReviewRepo) Create(ctx context.Context, rev *review.Review) error {
 }
 
 const reviewSelectBase = `
-	SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name,
+	SELECT mr.id, mr.task_id, mr.master_profile_id, mr.author_user_id, u.name, u.avatar_path,
 	       t.title, t.category, mr.rating, mr.comment, mr.created_at, mr.updated_at
 	FROM master_reviews mr
 	JOIN users u ON u.id = mr.author_user_id
@@ -146,7 +146,7 @@ func (r *ReviewRepo) GetByTaskIDs(ctx context.Context, taskIDs []int64) (map[int
 func (r *ReviewRepo) scanReview(row pgx.Row) (*review.Review, error) {
 	var rev review.Review
 	err := row.Scan(
-		&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName, &rev.TaskTitle, &rev.TaskCategory,
+		&rev.ID, &rev.TaskID, &rev.MasterProfileID, &rev.AuthorUserID, &rev.AuthorName, &rev.AuthorAvatarPath, &rev.TaskTitle, &rev.TaskCategory,
 		&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
 	)
 	if err != nil {

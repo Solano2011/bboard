@@ -34,6 +34,7 @@ func (n noDirListingFS) Open(name string) (http.File, error) {
 // NewRouter регистрирует все HTTP-маршруты приложения и оборачивает их в middleware.
 func NewRouter(
 	authHandler *AuthHandler,
+	accountHandler *AccountHandler,
 	taskHandler *TaskHandler,
 	masterHandler *MasterHandler,
 	bidHandler *BidHandler,
@@ -65,6 +66,13 @@ func NewRouter(
 
 	// Защищённый маршрут текущего пользователя (актуальные данные и роль из БД)
 	mux.Handle("GET /api/v1/auth/me", authMW(http.HandlerFunc(authHandler.Me)))
+
+	// Настройки аккаунта (только свой аккаунт — actorID из сессии)
+	mux.Handle("PUT /api/v1/account/profile", authMW(http.HandlerFunc(accountHandler.UpdateProfile)))
+	mux.Handle("POST /api/v1/account/password/send-code", authMW(http.HandlerFunc(accountHandler.SendPasswordChangeCode)))
+	mux.Handle("POST /api/v1/account/password/confirm", authMW(http.HandlerFunc(accountHandler.ConfirmPasswordChange)))
+	mux.Handle("POST /api/v1/account/avatar", authMW(http.HandlerFunc(accountHandler.UploadAvatar)))
+	mux.Handle("DELETE /api/v1/account/avatar", authMW(http.HandlerFunc(accountHandler.DeleteAvatar)))
 
 	// Объявления заказчиков и фотографии
 	mux.Handle("GET /api/v1/tasks", optAuthMW(http.HandlerFunc(taskHandler.List)))

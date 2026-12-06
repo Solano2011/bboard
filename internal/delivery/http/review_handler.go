@@ -1,7 +1,6 @@
 package http
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -59,6 +58,7 @@ type reviewResponse struct {
 	MasterProfileID int64     `json:"master_profile_id"`
 	AuthorUserID    int64     `json:"author_user_id"`
 	AuthorName      string    `json:"author_name"`
+	AvatarURL       string    `json:"avatar_url,omitempty"` // аватар автора из users
 	TaskTitle       string    `json:"task_title,omitempty"`
 	TaskCategory    string    `json:"task_category,omitempty"`
 	Rating          int       `json:"rating"`
@@ -81,11 +81,8 @@ func (h *ReviewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req reviewRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
@@ -118,11 +115,8 @@ func (h *ReviewHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req reviewRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}

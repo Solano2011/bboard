@@ -1,5 +1,5 @@
 import { CATEGORY_LABELS } from "../constants/categories.js";
-import { escapeHtml, formatRating } from "../utils.js";
+import { escapeHtml, formatRating, pluralYears } from "../utils.js";
 
 export function renderMasterCard(serviceItem, currentUser) {
   const ratingText = formatRating(serviceItem.rating_avg, serviceItem.reviews_count);
@@ -7,6 +7,8 @@ export function renderMasterCard(serviceItem, currentUser) {
   if (serviceItem.master_district) {
     locationParts.push(`р-н ${serviceItem.master_district}`);
   }
+  const ageText =
+    serviceItem.master_age != null ? ` • ${serviceItem.master_age} ${pluralYears(serviceItem.master_age)}` : "";
 
   const isModeratorOrAdmin = Boolean(
     currentUser && (currentUser.role === "moderator" || currentUser.role === "admin")
@@ -22,7 +24,7 @@ export function renderMasterCard(serviceItem, currentUser) {
         <h3 class="card-title">${escapeHtml(serviceItem.title)}</h3>
         <p class="card-desc">${escapeHtml(serviceItem.experience_description || "Опыт не указан")}</p>
         <div style="margin-top:8px; font-size:13px; color:var(--text-secondary);">
-          👤 ${escapeHtml(serviceItem.master_display_name)} • Выполнено заказов: ${Number(serviceItem.completed_orders_count || 0)}
+          👤 ${escapeHtml(serviceItem.master_display_name)}${ageText} • Выполнено заказов: ${Number(serviceItem.completed_orders_count || 0)}
         </div>
       </div>
 

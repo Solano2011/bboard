@@ -54,9 +54,10 @@ func (r *BidRepo) Create(ctx context.Context, b *bid.Bid) error {
 func (r *BidRepo) ListByTaskID(ctx context.Context, taskID int64) ([]*bid.Bid, error) {
 	query := `
 		SELECT tr.id, tr.task_id, tr.master_profile_id, tr.proposed_price, tr.comment, tr.created_at,
-		       mp.display_name, mp.avatar_url, mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count
+		       u.name, u.avatar_path, mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count
 		FROM task_responses tr
 		JOIN master_profiles mp ON mp.id = tr.master_profile_id
+		JOIN users u ON u.id = mp.user_id
 		WHERE tr.task_id = $1
 		ORDER BY tr.created_at DESC
 	`
@@ -71,7 +72,7 @@ func (r *BidRepo) ListByTaskID(ctx context.Context, taskID int64) ([]*bid.Bid, e
 		var b bid.Bid
 		if err := rows.Scan(
 			&b.ID, &b.TaskID, &b.MasterProfileID, &b.ProposedPrice, &b.Comment, &b.CreatedAt,
-			&b.MasterDisplayName, &b.MasterAvatarURL, &b.MasterRatingAvg, &b.MasterReviewsCount, &b.MasterCompletedOrdersCount,
+			&b.MasterName, &b.MasterAvatarPath, &b.MasterRatingAvg, &b.MasterReviewsCount, &b.MasterCompletedOrdersCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan task response row: %w", err)
 		}
@@ -92,10 +93,11 @@ func (r *BidRepo) ListByMasterProfileID(ctx context.Context, masterProfileID int
 
 	query := `
 		SELECT tr.id, tr.task_id, tr.master_profile_id, tr.proposed_price, tr.comment, tr.created_at,
-		       mp.display_name, mp.avatar_url, mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count,
+		       u.name, u.avatar_path, mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count,
 		       COUNT(*) OVER()::bigint AS total
 		FROM task_responses tr
 		JOIN master_profiles mp ON mp.id = tr.master_profile_id
+		JOIN users u ON u.id = mp.user_id
 		WHERE tr.master_profile_id = $1
 		ORDER BY tr.created_at DESC
 		LIMIT $2 OFFSET $3
@@ -112,7 +114,7 @@ func (r *BidRepo) ListByMasterProfileID(ctx context.Context, masterProfileID int
 		var b bid.Bid
 		if err := rows.Scan(
 			&b.ID, &b.TaskID, &b.MasterProfileID, &b.ProposedPrice, &b.Comment, &b.CreatedAt,
-			&b.MasterDisplayName, &b.MasterAvatarURL, &b.MasterRatingAvg, &b.MasterReviewsCount, &b.MasterCompletedOrdersCount,
+			&b.MasterName, &b.MasterAvatarPath, &b.MasterRatingAvg, &b.MasterReviewsCount, &b.MasterCompletedOrdersCount,
 			&total,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan task response row: %w", err)

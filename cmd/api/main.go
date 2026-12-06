@@ -14,6 +14,7 @@ import (
 	deliveryHTTP "bboard/internal/delivery/http"
 	domainAuth "bboard/internal/domain/auth"
 	"bboard/internal/repository/postgres"
+	"bboard/internal/usecase/account"
 	"bboard/internal/usecase/admin"
 	"bboard/internal/usecase/auth"
 	"bboard/internal/usecase/bid"
@@ -104,6 +105,13 @@ func main() {
 	refreshUC := auth.NewRefreshUseCase(userRepo, refreshTokenRepo, jwtManager, cfg.RefreshTokenTTL, log)
 	logoutUC := auth.NewLogoutUseCase(refreshTokenRepo, log)
 
+	// Настройки аккаунта (единый профиль, аватар-файл, смена пароля по email-коду)
+	updateAccountProfileUC := account.NewUpdateAccountProfileUseCase(userRepo, log)
+	sendPasswordChangeCodeUC := account.NewSendPasswordChangeCodeUseCase(userRepo, emailVerificationRepo, emailSender, log)
+	confirmPasswordChangeUC := account.NewConfirmPasswordChangeUseCase(emailVerificationRepo, log)
+	uploadAvatarUC := account.NewUploadAvatarUseCase(userRepo, photoStorage, log)
+	deleteAvatarUC := account.NewDeleteAvatarUseCase(userRepo, photoStorage, log)
+
 	createTaskUC := task.NewCreateTaskUseCase(taskRepo, userRepo, log)
 	listTasksUC := task.NewListTasksUseCase(taskRepo, log)
 	updateTaskUC := task.NewUpdateTaskUseCase(taskRepo, log)
@@ -125,7 +133,7 @@ func main() {
 	deleteServiceUC := master.NewDeleteServiceUseCase(masterRepo, log)
 	listServicesUC := master.NewListServicesUseCase(masterRepo, log)
 
-	createBidUC := bid.NewCreateBidUseCase(bidRepo, taskRepo, masterRepo, log)
+	createBidUC := bid.NewCreateBidUseCase(bidRepo, taskRepo, masterRepo, userRepo, log)
 	listBidsUC := bid.NewListBidsUseCase(bidRepo, taskRepo, log)
 	listMyTasksUC := task.NewListMyTasksUseCase(taskRepo, log)
 	listMyBidsUC := bid.NewListMyBidsUseCase(bidRepo, taskRepo, masterRepo, log)
@@ -144,12 +152,13 @@ func main() {
 
 	// 7. Собираем слой доставки (Delivery / HTTP)
 	authHandler := deliveryHTTP.NewAuthHandler(sendRegisterCodeUC, registerUC, sendPasswordResetCodeUC, confirmPasswordResetUC, loginUC, refreshUC, logoutUC, userRepo, cfg.RefreshTokenTTL, cfg.IsProd, log)
+	accountHandler := deliveryHTTP.NewAccountHandler(updateAccountProfileUC, sendPasswordChangeCodeUC, confirmPasswordChangeUC, uploadAvatarUC, deleteAvatarUC, log)
 	taskHandler := deliveryHTTP.NewTaskHandler(createTaskUC, listTasksUC, updateTaskUC, deleteTaskUC, assignMasterUC, markCompletedUC, completeTaskUC, cancelTaskUC, uploadPhotosUC, deletePhotoUC, listMyTasksUC, taskRepo, masterRepo, reviewRepo, bidRepo, log)
 	masterHandler := deliveryHTTP.NewMasterHandler(upsertProfileUC, getMyProfileUC, getPublicProfileUC, listMyReviewsUC, deleteMyProfileUC, createServiceUC, updateServiceUC, deleteServiceUC, listServicesUC, log)
 	bidHandler := deliveryHTTP.NewBidHandler(createBidUC, listBidsUC, listMyBidsUC, taskRepo, reviewRepo, log)
 	reviewHandler := deliveryHTTP.NewReviewHandler(createReviewUC, updateReviewUC, deleteReviewUC, createCustomerReviewUC, updateCustomerReviewUC, deleteCustomerReviewUC, listCustomerReviewsUC, log)
 	adminHandler := deliveryHTTP.NewAdminHandler(listUsersUC, updateUserRoleUC, log)
-	router := deliveryHTTP.NewRouter(authHandler, taskHandler, masterHandler, bidHandler, reviewHandler, adminHandler, jwtManager, userRepo, cfg.UploadDir, log)
+	router := deliveryHTTP.NewRouter(authHandler, accountHandler, taskHandler, masterHandler, bidHandler, reviewHandler, adminHandler, jwtManager, userRepo, cfg.UploadDir, log)
 
 	// 8. Настраиваем HTTP-сервер с таймаутами
 	srv := &http.Server{

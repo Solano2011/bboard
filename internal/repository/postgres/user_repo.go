@@ -30,8 +30,8 @@ func (r *UserRepo) Create(ctx context.Context, u *user.User) error {
 	}
 
 	query := `
-		INSERT INTO users (name, email, phone, role, password_hash, email_verified_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO users (name, email, phone, role, password_hash, birth_date, avatar_path, email_verified_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id
 	`
 	err := r.pool.QueryRow(
@@ -42,6 +42,8 @@ func (r *UserRepo) Create(ctx context.Context, u *user.User) error {
 		u.Phone,
 		u.Role,
 		u.PasswordHash,
+		u.BirthDate,
+		u.AvatarPath,
 		u.EmailVerifiedAt,
 		u.CreatedAt,
 		u.UpdatedAt,
@@ -49,8 +51,14 @@ func (r *UserRepo) Create(ctx context.Context, u *user.User) error {
 
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return user.ErrUserAlreadyExist
+		if errors.As(err, &pgErr) {
+			if pgErr.Code == "23505" {
+				return user.ErrUserAlreadyExist
+			}
+			// Гонка часов/суточной границы: CHECK ck_users_birth_date отклонил дату
+			if pgErr.Code == "23514" && pgErr.ConstraintName == "ck_users_birth_date" {
+				return user.ErrInvalidBirthDate
+			}
 		}
 		return fmt.Errorf("insert user into postgres: %w", err)
 	}
@@ -60,7 +68,7 @@ func (r *UserRepo) Create(ctx context.Context, u *user.User) error {
 
 func (r *UserRepo) GetByID(ctx context.Context, id int64) (*user.User, error) {
 	query := `
-		SELECT id, name, email, phone, role, password_hash, email_verified_at, created_at, updated_at
+		SELECT id, name, email, phone, role, password_hash, birth_date, avatar_path, email_verified_at, created_at, updated_at
 		FROM users
 		WHERE id = $1
 	`
@@ -70,7 +78,7 @@ func (r *UserRepo) GetByID(ctx context.Context, id int64) (*user.User, error) {
 func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*user.User, error) {
 	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
 	query := `
-		SELECT id, name, email, phone, role, password_hash, email_verified_at, created_at, updated_at
+		SELECT id, name, email, phone, role, password_hash, birth_date, avatar_path, email_verified_at, created_at, updated_at
 		FROM users
 		WHERE email = $1
 	`
@@ -86,6 +94,8 @@ func (r *UserRepo) scanUser(row pgx.Row) (*user.User, error) {
 		&u.Phone,
 		&u.Role,
 		&u.PasswordHash,
+		&u.BirthDate,
+		&u.AvatarPath,
 		&u.EmailVerifiedAt,
 		&u.CreatedAt,
 		&u.UpdatedAt,
@@ -109,7 +119,7 @@ func (r *UserRepo) List(ctx context.Context, search string, limit, offset int) (
 
 	var args []any
 	query := `
-		SELECT id, name, email, phone, role, password_hash, email_verified_at, created_at, updated_at
+		SELECT id, name, email, phone, role, password_hash, birth_date, avatar_path, email_verified_at, created_at, updated_at
 		FROM users
 	`
 	search = strings.TrimSpace(search)
@@ -140,6 +150,8 @@ func (r *UserRepo) List(ctx context.Context, search string, limit, offset int) (
 			&u.Phone,
 			&u.Role,
 			&u.PasswordHash,
+			&u.BirthDate,
+			&u.AvatarPath,
 			&u.EmailVerifiedAt,
 			&u.CreatedAt,
 			&u.UpdatedAt,
@@ -157,12 +169,63 @@ func (r *UserRepo) Update(ctx context.Context, u *user.User) error {
 		SET name = $1,
 		    phone = $2,
 		    password_hash = $3,
+		    birth_date = $4,
+		    updated_at = $5
+		WHERE id = $6
+	`
+	cmdTag, err := r.pool.Exec(ctx, query, u.Name, u.Phone, u.PasswordHash, u.BirthDate, u.UpdatedAt, u.ID)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		// Гонка часов/суточной границы: CHECK ck_users_birth_date отклонил дату
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.ConstraintName == "ck_users_birth_date" {
+			return user.ErrInvalidBirthDate
+		}
+		return fmt.Errorf("update user in postgres: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return user.ErrUserNotFound
+	}
+	return nil
+}
+
+// UpdateProfile узко обновляет поля профиля аккаунта (имя, телефон, дату рождения),
+// не трогая password_hash: иначе параллельная смена пароля в другой сессии
+// откатилась бы сохранением профиля из устаревшей сущности.
+func (r *UserRepo) UpdateProfile(ctx context.Context, userID int64, name, phone string, birthDate *time.Time, updatedAt time.Time) error {
+	query := `
+		UPDATE users
+		SET name = $1,
+		    phone = $2,
+		    birth_date = $3,
 		    updated_at = $4
 		WHERE id = $5
 	`
-	cmdTag, err := r.pool.Exec(ctx, query, u.Name, u.Phone, u.PasswordHash, u.UpdatedAt, u.ID)
+	cmdTag, err := r.pool.Exec(ctx, query, name, phone, birthDate, updatedAt, userID)
 	if err != nil {
-		return fmt.Errorf("update user in postgres: %w", err)
+		var pgErr *pgconn.PgError
+		// Гонка часов/суточной границы: CHECK ck_users_birth_date отклонил дату
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.ConstraintName == "ck_users_birth_date" {
+			return user.ErrInvalidBirthDate
+		}
+		return fmt.Errorf("update user profile in postgres: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return user.ErrUserNotFound
+	}
+	return nil
+}
+
+// UpdateAvatarPath обновляет storage-ключ аватара пользователя.
+func (r *UserRepo) UpdateAvatarPath(ctx context.Context, userID int64, avatarPath string, updatedAt time.Time) error {
+	query := `
+		UPDATE users
+		SET avatar_path = $1,
+		    updated_at = $2
+		WHERE id = $3
+	`
+	cmdTag, err := r.pool.Exec(ctx, query, avatarPath, updatedAt, userID)
+	if err != nil {
+		return fmt.Errorf("update user avatar path in postgres: %w", err)
 	}
 	if cmdTag.RowsAffected() == 0 {
 		return user.ErrUserNotFound

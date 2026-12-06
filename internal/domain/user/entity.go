@@ -30,6 +30,13 @@ func (r Role) IsAdmin() bool {
 	return r == RoleAdmin
 }
 
+// Допустимый возраст пользователя (полных лет) и лимит имени (совпадает с VARCHAR(100) в БД).
+const (
+	MinAge        = 14
+	MaxAge        = 100
+	MaxNameLength = 100
+)
+
 // User представляет зарегистрированного пользователя платформы.
 type User struct {
 	ID              int64
@@ -38,9 +45,36 @@ type User struct {
 	Phone           string
 	Role            Role
 	PasswordHash    string
+	BirthDate       *time.Time // дата рождения (возраст обязателен, см. ValidateBirthDate)
+	AvatarPath      string     // относительный storage-ключ аватара ('' — аватара нет)
 	EmailVerifiedAt *time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+// ComputeAge возвращает число полных лет на момент now.
+func ComputeAge(birthDate, now time.Time) int {
+	age := now.Year() - birthDate.Year()
+	if now.Month() < birthDate.Month() ||
+		(now.Month() == birthDate.Month() && now.Day() < birthDate.Day()) {
+		age--
+	}
+	if age < 0 {
+		age = 0
+	}
+	return age
+}
+
+// ValidateBirthDate проверяет обязательность даты рождения и возраст 14–100 полных лет.
+func ValidateBirthDate(birthDate *time.Time, now time.Time) error {
+	if birthDate == nil {
+		return ErrBirthDateRequired
+	}
+	age := ComputeAge(*birthDate, now)
+	if age < MinAge || age > MaxAge {
+		return ErrInvalidBirthDate
+	}
+	return nil
 }
 
 // NormalizeAndValidateEmail нормализует email и выполняет строгую проверку формата (без display-name, CR/LF и пробелов).
@@ -76,7 +110,7 @@ func NormalizeAndValidateEmail(raw string) (string, error) {
 }
 
 // NewUser создаёт и валидирует новую доменную сущность пользователя перед сохранением.
-func NewUser(name, email, phone, passwordHash string) (*User, error) {
+func NewUser(name, email, phone string, birthDate *time.Time, passwordHash string) (*User, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, ErrEmptyName
@@ -84,6 +118,10 @@ func NewUser(name, email, phone, passwordHash string) (*User, error) {
 
 	normalizedEmail, err := NormalizeAndValidateEmail(email)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ValidateBirthDate(birthDate, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 
@@ -97,6 +135,7 @@ func NewUser(name, email, phone, passwordHash string) (*User, error) {
 		Name:         name,
 		Email:        normalizedEmail,
 		Phone:        strings.TrimSpace(phone),
+		BirthDate:    birthDate,
 		Role:         RoleUser,
 		PasswordHash: passwordHash,
 		CreatedAt:    now,
@@ -133,9 +172,24 @@ func (u *User) UpdateProfile(name, phone string) error {
 	if name == "" {
 		return ErrEmptyName
 	}
+	if len([]rune(name)) > MaxNameLength {
+		return ErrNameTooLong
+	}
 
 	u.Name = name
 	u.Phone = strings.TrimSpace(phone)
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+// UpdateBirthDate обновляет дату рождения с проверкой допустимого возраста.
+func (u *User) UpdateBirthDate(date time.Time) error {
+	d := date
+	if err := ValidateBirthDate(&d, time.Now().UTC()); err != nil {
+		return err
+	}
+
+	u.BirthDate = &d
 	u.UpdatedAt = time.Now().UTC()
 	return nil
 }

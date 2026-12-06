@@ -74,6 +74,17 @@ func (m *SMTPMailer) SendPasswordResetCode(ctx context.Context, toEmail, code st
 	return m.sendMail(ctx, toEmail, subject, body)
 }
 
+// SendPasswordChangeCode отправляет 6-значный код для смены пароля на указанный email.
+func (m *SMTPMailer) SendPasswordChangeCode(ctx context.Context, toEmail, code string) error {
+	code = strings.TrimSpace(code)
+	if hasCRLF(code) {
+		return errors.New("invalid header characters in verification code")
+	}
+	subject := "Код для смены пароля на Bboard"
+	body := fmt.Sprintf("Ваш код для смены пароля на Bboard: %s\r\nКод действует 5 минут.\r\n", code)
+	return m.sendMail(ctx, toEmail, subject, body)
+}
+
 func (m *SMTPMailer) sendMail(ctx context.Context, toEmail, subject, body string) error {
 	toEmail = strings.TrimSpace(toEmail)
 
@@ -205,5 +216,15 @@ func (m *LogMailer) SendPasswordResetCode(_ context.Context, toEmail, code strin
 		"purpose":  "password_reset",
 		"code":     code,
 	}).Info("dev log mailer: password reset code generated")
+	return nil
+}
+
+// SendPasswordChangeCode логирует отправку кода смены пароля в журнал приложения.
+func (m *LogMailer) SendPasswordChangeCode(_ context.Context, toEmail, code string) error {
+	m.log.WithFields(logrus.Fields{
+		"to_email": toEmail,
+		"purpose":  "password_change",
+		"code":     code,
+	}).Info("dev log mailer: password change code generated")
 	return nil
 }

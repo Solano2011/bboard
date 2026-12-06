@@ -47,13 +47,14 @@ const taskWithAuthorCols = `
 	t.city, t.district, t.contact_phone, t.work_address, t.budget, t.status,
 	t.created_at, t.updated_at,
 	u.name, u.customer_rating_avg::float8, u.customer_reviews_count,
-	COALESCE(mp.display_name, '')
+	COALESCE(amu.name, '')
 `
 
 const taskWithAuthorFrom = `
 	FROM tasks t
 	JOIN users u ON u.id = t.author_id
 	LEFT JOIN master_profiles mp ON mp.id = t.assigned_master_id
+	LEFT JOIN users amu ON amu.id = mp.user_id
 `
 
 func scanTaskWithAuthor(row pgx.Row) (*task.Task, error) {

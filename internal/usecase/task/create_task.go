@@ -52,13 +52,20 @@ func (uc *CreateTaskUseCase) Execute(ctx context.Context, input CreateTaskInput)
 	})
 
 	// 1. Убеждаемся, что автор существует в базе
-	if _, err := uc.userRepo.GetByID(ctx, input.AuthorID); err != nil {
+	author, err := uc.userRepo.GetByID(ctx, input.AuthorID)
+	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
 			log.Warn("create task rejected: author not found")
 			return nil, task.ErrInvalidAuthor
 		}
 		log.WithError(err).Error("failed to verify task author")
 		return nil, fmt.Errorf("verify task author: %w", err)
+	}
+
+	// Публикация доступна только аккаунтам с указанной датой рождения (софт-гейт)
+	if author.BirthDate == nil {
+		log.Warn("create task rejected: author birth date is not set")
+		return nil, user.ErrBirthDateRequired
 	}
 
 	// 2. Создаём доменную сущность (внутри срабатывают все бизнес-проверки)

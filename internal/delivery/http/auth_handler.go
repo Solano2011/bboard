@@ -78,6 +78,7 @@ type registerRequest struct {
 	Name            string `json:"name"`
 	Email           string `json:"email"`
 	Phone           string `json:"phone"`
+	BirthDate       string `json:"birth_date"`
 	Password        string `json:"password"`
 	PasswordConfirm string `json:"password_confirm"`
 	Code            string `json:"code"`
@@ -94,6 +95,9 @@ type userResponse struct {
 	Email           string     `json:"email"`
 	Phone           string     `json:"phone,omitempty"`
 	Role            user.Role  `json:"role"`
+	BirthDate       *string    `json:"birth_date"` // ISO (ГГГГ-ММ-ДД) или null
+	Age             *int       `json:"age"`        // полных лет или null
+	AvatarURL       string     `json:"avatar_url"` // '' или /uploads/<storage_key>
 	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 }
@@ -105,18 +109,14 @@ type authResponse struct {
 
 type errorResponse struct {
 	Error             string `json:"error"`
+	Code              string `json:"code,omitempty"` // машиночитаемый код (напр. birth_date_required)
 	RetryAfterSeconds *int   `json:"retry_after_seconds,omitempty"`
 }
 
 // SendRegisterCode обрабатывает POST /api/v1/auth/register/send-code.
 func (h *AuthHandler) SendRegisterCode(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req sendEmailCodeRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode send-code request body")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -136,13 +136,8 @@ func (h *AuthHandler) SendRegisterCode(w http.ResponseWriter, r *http.Request) {
 
 // SendPasswordResetCode обрабатывает POST /api/v1/auth/password-reset/send-code.
 func (h *AuthHandler) SendPasswordResetCode(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req sendEmailCodeRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode password-reset send-code request body")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -162,13 +157,8 @@ func (h *AuthHandler) SendPasswordResetCode(w http.ResponseWriter, r *http.Reque
 
 // ConfirmPasswordReset обрабатывает POST /api/v1/auth/password-reset/confirm.
 func (h *AuthHandler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req confirmPasswordResetRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode password-reset confirm request body")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -190,13 +180,8 @@ func (h *AuthHandler) ConfirmPasswordReset(w http.ResponseWriter, r *http.Reques
 
 // Register обрабатывает POST /api/v1/auth/register.
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req registerRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode register request body")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -206,6 +191,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		Name:            req.Name,
 		Email:           req.Email,
 		Phone:           req.Phone,
+		BirthDate:       req.BirthDate,
 		Password:        req.Password,
 		PasswordConfirm: req.PasswordConfirm,
 		Code:            req.Code,
@@ -224,13 +210,8 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 // Login обрабатывает POST /api/v1/auth/login.
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req loginRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode login request body")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -338,15 +319,34 @@ func mapUserToResponse(u *user.User) userResponse {
 	if role == "" {
 		role = user.RoleUser
 	}
+	var birthDate *string
+	var age *int
+	if u.BirthDate != nil {
+		iso := u.BirthDate.Format("2006-01-02")
+		birthDate = &iso
+		computed := user.ComputeAge(*u.BirthDate, time.Now().UTC())
+		age = &computed
+	}
 	return userResponse{
 		ID:              u.ID,
 		Name:            u.Name,
 		Email:           u.Email,
 		Phone:           u.Phone,
 		Role:            role,
+		BirthDate:       birthDate,
+		Age:             age,
+		AvatarURL:       avatarPublicURL(u.AvatarPath),
 		EmailVerifiedAt: u.EmailVerifiedAt,
 		CreatedAt:       u.CreatedAt,
 	}
+}
+
+// avatarPublicURL строит публичный URL из storage-ключа (” — аватара нет).
+func avatarPublicURL(avatarPath string) string {
+	if avatarPath == "" {
+		return ""
+	}
+	return "/uploads/" + avatarPath
 }
 
 func (h *AuthHandler) handleDomainError(w http.ResponseWriter, err error) {
@@ -361,7 +361,12 @@ func (h *AuthHandler) handleDomainError(w http.ResponseWriter, err error) {
 	}
 
 	switch {
+	case errors.Is(err, user.ErrBirthDateRequired):
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error(), Code: "birth_date_required"})
+
 	case errors.Is(err, user.ErrEmptyName),
+		errors.Is(err, user.ErrNameTooLong),
+		errors.Is(err, user.ErrInvalidBirthDate),
 		errors.Is(err, user.ErrEmptyEmail),
 		errors.Is(err, user.ErrInvalidEmail),
 		errors.Is(err, user.ErrWeakPassword),

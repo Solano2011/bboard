@@ -4,7 +4,7 @@ import { renderTaskCard } from "./components/taskCard.js";
 import { renderMasterCard } from "./components/masterCard.js";
 import { ModalManager, showToast } from "./components/modals.js";
 import { CATEGORIES, CATEGORY_LABELS, renderCategoryOptions } from "./constants/categories.js";
-import { escapeHtml, formatRating } from "./utils.js";
+import { escapeHtml, formatRating, pluralYears } from "./utils.js";
 
 const modal = new ModalManager();
 let lastOpenedProfileServices = [];
@@ -198,8 +198,17 @@ function renderNavbar(state) {
 
   if (state.user) {
     const rolePill = state.user.role && state.user.role !== "user" ? ` ${formatRoleBadge(state.user.role)}` : "";
+    const pillAvatar = state.user.avatar_url
+      ? `<img class="pill-avatar" src="${escapeHtml(state.user.avatar_url)}" alt="" />`
+      : `<span class="pill-avatar pill-avatar-letter">${escapeHtml((state.user.name || "?").slice(0, 1).toUpperCase())}</span>`;
     navActions.innerHTML = `
-      <span class="user-pill">👤 ${escapeHtml(state.user.name)} (ID #${state.user.id})${rolePill}</span>
+      <span class="user-pill">${pillAvatar} ${escapeHtml(state.user.name)} (ID #${state.user.id})${rolePill}</span>
+      <button class="icon-btn" id="btnAccountSettings" title="Настройки аккаунта" aria-label="Настройки аккаунта">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
       <button class="btn btn-secondary btn-sm" id="btnLogout">Выйти</button>
     `;
     if (state.activeTab === "tasks") {
@@ -419,14 +428,9 @@ function renderCabinet(state) {
       ${myReviewsButtonHtml}
     </div>
     <form id="cabinetProfileForm">
-      <div class="form-group">
-        <label>Отображаемое имя *</label>
-        <input class="input" name="display_name" value="${draftValue("display_name", p?.display_name || state.user?.name || "")}" required />
-      </div>
-      <div class="form-group">
-        <label>Ссылка на аватар (http/https, необязательно)</label>
-        <input class="input" name="avatar_url" placeholder="https://..." value="${draftValue("avatar_url", p?.avatar_url || "")}" />
-      </div>
+      <p class="form-hint" style="margin-bottom:10px;">
+        Имя и аватар берутся из аккаунта — изменить их можно в настройках (⚙ рядом с именем в шапке).
+      </p>
       <div class="form-group">
         <label>Город *</label>
         <input class="input" name="city" value="${draftValue("city", p?.city || "Астрахань")}" required />
@@ -569,8 +573,6 @@ function saveProfileDraftFromForm() {
   if (!form) return store.state.profileDraft;
   const fd = new FormData(form);
   return {
-    display_name: String(fd.get("display_name") || ""),
-    avatar_url: String(fd.get("avatar_url") || ""),
     city: String(fd.get("city") || ""),
     district: String(fd.get("district") || ""),
     contact_phone: String(fd.get("contact_phone") || ""),
@@ -662,8 +664,6 @@ function renderGrid(state) {
 
         try {
           await api.upsertMyMasterProfile({
-            display_name: fd.get("display_name"),
-            avatar_url: (fd.get("avatar_url") || "").trim(),
             city: fd.get("city"),
             district: (fd.get("district") || "").trim(),
             contact_phone: contactPhone,
@@ -675,6 +675,9 @@ function renderGrid(state) {
           store.setState({ profileDraft: null });
           loadData();
         } catch (err) {
+          if (handleBirthDateGate(err)) {
+            return;
+          }
           showToast(formatApiError(err), "error");
         }
       });
@@ -723,7 +726,13 @@ function tabFromHash() {
   return Object.keys(TAB_HASHES).find((tab) => TAB_HASHES[tab] === location.hash) || null;
 }
 
+// Синхронизацию хэша включаем после восстановления вкладки из URL в initApp:
+// иначе setSession при валидации сессии на F5 перезапишет #/cabinet на #/tasks
+// до того, как вкладка будет прочитана из адресной строки
+let hashSyncEnabled = false;
+
 function syncTabHash(state) {
+  if (!hashSyncEnabled) return;
   const expected = TAB_HASHES[state.activeTab];
   if (expected && location.hash !== expected) {
     location.hash = expected;
@@ -798,6 +807,14 @@ function formatApiError(err) {
     ["invalid email format", "Введите корректный email"],
     ["email cannot be empty", "Укажите email"],
     ["user name cannot be empty", "Укажите имя"],
+
+    // Аккаунт и настройки
+    ["birth date is required", "Укажите дату рождения в настройках аккаунта"],
+    ["birth date must correspond", "Дата рождения должна соответствовать возрасту от 14 до 100 лет"],
+    ["user name must not exceed 100 characters", "Имя не может быть длиннее 100 символов"],
+    ["avatar must not exceed 2 mb", "Аватар не должен превышать 2 МБ и 4096×4096 пикселей"],
+    ["avatar file cannot be empty", "Файл аватара пуст"],
+    ["avatar must be a valid jpeg or png image", "Аватар должен быть изображением JPEG или PNG"],
 
     // Bids
     [
@@ -1138,11 +1155,26 @@ function openRegisterModal() {
   let activeClearTimer = null;
   let isSubmitting = false;
 
+  // Границы возраста 14–100 лет для input[type=date]; считаем в UTC,
+  // чтобы совпадать с валидацией домена (time.Now().UTC()) на границе суток
+  const now = new Date();
+  const isoUtcDate = (yearOffset) => {
+    const pad = (n) => String(n).padStart(2, "0");
+    const d = new Date(Date.UTC(now.getUTCFullYear() + yearOffset, now.getUTCMonth(), now.getUTCDate()));
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  };
+  const minBirthDate = isoUtcDate(-100);
+  const maxBirthDate = isoUtcDate(-14);
+
   modal.open(
     "Регистрация",
     `
     <form id="registerForm">
       <div class="form-group"><label>Имя</label><input class="input" name="name" required /></div>
+      <div class="form-group">
+        <label>Дата рождения * (от 14 до 100 лет)</label>
+        <input class="input" type="date" name="birth_date" min="${minBirthDate}" max="${maxBirthDate}" required />
+      </div>
       <div class="form-group">
         <label>Email</label>
         <div class="email-code-row">
@@ -1182,12 +1214,17 @@ function openRegisterModal() {
     const payload = {
       name: String(fd.get("name") || "").trim(),
       email: String(fd.get("email") || "").trim(),
+      birth_date: String(fd.get("birth_date") || "").trim(),
       code: String(fd.get("code") || "").trim(),
       password: String(fd.get("password") || ""),
       password_confirm: String(fd.get("password_confirm") || ""),
     };
     if (!payload.name) {
       showToast("Укажите имя", "error");
+      return;
+    }
+    if (!payload.birth_date) {
+      showToast("Укажите дату рождения", "error");
       return;
     }
     if (!/^\d{6}$/.test(payload.code)) {
@@ -1216,6 +1253,261 @@ function openRegisterModal() {
       showToast(formatApiError(err), "error");
     } finally {
       isSubmitting = false;
+      if (submitBtn.isConnected) {
+        submitBtn.disabled = false;
+      }
+    }
+  });
+}
+
+// Обновить данные текущего пользователя в сессии (user-pill перерисуется подписчиком store)
+function updateSessionUser(patch) {
+  if (!store.state.user) return;
+  store.setSession(store.state.token, { ...store.state.user, ...patch });
+}
+
+// Сжатие изображения в JPEG до maxDim×maxDim средствами canvas (без сторонних библиотек)
+function compressImageToJpeg(file, maxDim = 512, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height); // PNG с прозрачностью -> белый фон
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("Не удалось сжать изображение"));
+            return;
+          }
+          resolve(new File([blob], "avatar.jpg", { type: "image/jpeg" }));
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Не удалось прочитать изображение"));
+    };
+    img.src = url;
+  });
+}
+
+// Софт-гейт даты рождения: сервер помечает ошибку кодом birth_date_required
+function handleBirthDateGate(err) {
+  if (err?.data?.code !== "birth_date_required") {
+    return false;
+  }
+  showToast("Укажите дату рождения в настройках аккаунта", "error");
+  openAccountSettingsModal();
+  return true;
+}
+
+// Модалка «Настройки аккаунта»: аватар-файл, имя + дата рождения, смена пароля по email-коду
+function openAccountSettingsModal() {
+  if (!store.state.user) return;
+  let activeClearTimer = null;
+
+  const renderAvatarSection = () => {
+    const section = document.getElementById("accountAvatarSection");
+    if (!section) return;
+    const u = store.state.user || {};
+    section.innerHTML = `
+      <h4>Аватар</h4>
+      <div class="account-avatar-row">
+        ${
+          u.avatar_url
+            ? `<img class="avatar-preview" src="${escapeHtml(u.avatar_url)}" alt="Аватар" />`
+            : `<div class="avatar-preview">${escapeHtml((u.name || "?").slice(0, 1).toUpperCase())}</div>`
+        }
+        <div class="account-avatar-actions">
+          <label class="btn btn-secondary btn-sm account-upload-label">
+            Выбрать файл
+            <input type="file" id="avatarFileInput" accept="image/*" hidden />
+          </label>
+          ${u.avatar_url ? `<button type="button" class="btn btn-danger-outline btn-sm" id="btnDeleteAvatar">Удалить аватар</button>` : ""}
+        </div>
+      </div>
+      <div id="avatarStatus" class="form-hint"></div>
+    `;
+
+    const avatarInput = document.getElementById("avatarFileInput");
+    const avatarStatus = document.getElementById("avatarStatus");
+    avatarInput?.addEventListener("change", async () => {
+      const file = avatarInput.files && avatarInput.files[0];
+      if (!file) return;
+      if (!file.type.startsWith("image/")) {
+        showToast("Выберите файл изображения", "error");
+        return;
+      }
+      avatarStatus.textContent = "Сжимаем изображение...";
+      avatarStatus.className = "form-hint";
+      try {
+        const jpegFile = await compressImageToJpeg(file);
+        avatarStatus.textContent = "Загружаем аватар...";
+        const res = await api.uploadAccountAvatar(jpegFile);
+        updateSessionUser({ avatar_url: res.avatar_url });
+        avatarStatus.textContent = "";
+        showToast("Аватар обновлён", "success");
+        renderAvatarSection();
+      } catch (err) {
+        avatarStatus.textContent = "";
+        showToast(formatApiError(err), "error");
+      }
+    });
+
+    document.getElementById("btnDeleteAvatar")?.addEventListener("click", async () => {
+      try {
+        await api.deleteAccountAvatar();
+        updateSessionUser({ avatar_url: "" });
+        showToast("Аватар удалён", "success");
+        renderAvatarSection();
+      } catch (err) {
+        showToast(formatApiError(err), "error");
+      }
+    });
+  };
+
+  // Границы возраста 14–100 лет для input[type=date]; считаем в UTC,
+  // чтобы совпадать с валидацией домена (time.Now().UTC()) на границе суток
+  const now = new Date();
+  const isoUtcDate = (yearOffset) => {
+    const pad = (n) => String(n).padStart(2, "0");
+    const d = new Date(Date.UTC(now.getUTCFullYear() + yearOffset, now.getUTCMonth(), now.getUTCDate()));
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  };
+  const minBirthDate = isoUtcDate(-100);
+  const maxBirthDate = isoUtcDate(-14);
+  const u = store.state.user;
+
+  modal.open(
+    "Настройки аккаунта",
+    `
+    <section class="account-settings-section" id="accountAvatarSection"></section>
+
+    <section class="account-settings-section">
+      <h4>Имя и дата рождения</h4>
+      <form id="accountProfileForm">
+        <div class="form-group">
+          <label>Имя *</label>
+          <input class="input" name="name" value="${escapeHtml(u.name || "")}" maxlength="100" required />
+        </div>
+        <div class="form-group">
+          <label>Дата рождения * (от 14 до 100 лет)</label>
+          <input class="input" type="date" name="birth_date" min="${minBirthDate}" max="${maxBirthDate}"
+            value="${escapeHtml(u.birth_date || "")}" required />
+        </div>
+        <button class="btn btn-primary" style="width:100%" type="submit">Сохранить</button>
+      </form>
+    </section>
+
+    <section class="account-settings-section">
+      <h4>Смена пароля</h4>
+      <form id="accountPasswordForm">
+        <div class="form-group">
+          <label>Email</label>
+          <div class="email-code-row">
+            <input class="input" type="email" name="email" value="${escapeHtml(u.email || "")}" readonly tabindex="-1" />
+            <button class="btn btn-secondary" id="sendPasswordCodeBtn" type="button">Отправить код</button>
+          </div>
+          <div id="passwordCodeStatus" class="form-hint"></div>
+        </div>
+        <div class="form-group"><label>Код из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
+        <div class="form-group"><label>Новый пароль (от 8 символов)</label><input class="input" type="password" name="new_password" minlength="8" required /></div>
+        <div class="form-group"><label>Подтверждение пароля</label><input class="input" type="password" name="new_password_confirm" minlength="8" required /></div>
+        <button class="btn btn-primary" style="width:100%" type="submit">Сменить пароль</button>
+      </form>
+    </section>
+  `,
+    { onClose: () => activeClearTimer?.() }
+  );
+
+  renderAvatarSection();
+
+  const profileForm = document.getElementById("accountProfileForm");
+  profileForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get("name") || "").trim();
+    const birthDate = String(fd.get("birth_date") || "").trim();
+    if (!name) {
+      showToast("Укажите имя", "error");
+      return;
+    }
+    if (!birthDate) {
+      showToast("Укажите дату рождения", "error");
+      return;
+    }
+    const submitBtn = profileForm.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      const updated = await api.updateAccountProfile({ name, birth_date: birthDate });
+      updateSessionUser(updated);
+      showToast("Профиль аккаунта сохранён", "success");
+    } catch (err) {
+      showToast(formatApiError(err), "error");
+    } finally {
+      if (submitBtn.isConnected) {
+        submitBtn.disabled = false;
+      }
+    }
+  });
+
+  const passwordForm = document.getElementById("accountPasswordForm");
+  const emailInput = passwordForm.querySelector('input[name="email"]');
+  const sendCodeBtn = document.getElementById("sendPasswordCodeBtn");
+  const statusEl = document.getElementById("passwordCodeStatus");
+  const { clearTimer } = setupEmailCodeSender({
+    emailInput,
+    sendCodeBtn,
+    statusEl,
+    sendRequest: () => api.sendPasswordChangeCode(),
+    sentHintText: "Код отправлен на ваш email (действует 5 минут).",
+  });
+  activeClearTimer = clearTimer;
+
+  passwordForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const code = String(fd.get("code") || "").trim();
+    const newPassword = String(fd.get("new_password") || "");
+    const newPasswordConfirm = String(fd.get("new_password_confirm") || "");
+    if (!/^\d{6}$/.test(code)) {
+      showToast("Введите 6-значный код подтверждения", "error");
+      return;
+    }
+    if (newPassword.trim().length < 8) {
+      showToast("Пароль должен содержать минимум 8 символов", "error");
+      return;
+    }
+    if (newPassword !== newPasswordConfirm) {
+      showToast("Пароли не совпадают", "error");
+      return;
+    }
+
+    const submitBtn = passwordForm.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      await api.confirmPasswordChange({ code, new_password: newPassword, new_password_confirm: newPasswordConfirm });
+      clearTimer();
+      modal.close();
+      // Все сессии отозваны сервером — локальную тоже сбрасываем
+      store.clearSession();
+      showToast("Пароль изменён. Войдите с новым паролем", "success");
+      openLoginModal();
+    } catch (err) {
+      showToast(formatApiError(err), "error");
+    } finally {
       if (submitBtn.isConnected) {
         submitBtn.disabled = false;
       }
@@ -1474,6 +1766,9 @@ function openTaskFormModal(existingTask = null) {
         modal.close();
         await handleForbiddenSync(err);
       }
+      if (handleBirthDateGate(err)) {
+        return;
+      }
       showToast(formatApiError(err), "error");
     } finally {
       isSubmitting = false;
@@ -1710,7 +2005,7 @@ async function openMasterProfileModal(profileId) {
       <div class="profile-header">
         ${avatarHtml}
         <div>
-          <h3 style="margin:0 0 4px;">${escapeHtml(p.display_name)}</h3>
+          <h3 style="margin:0 0 4px;">${escapeHtml(p.display_name)}${p.age != null ? ` <span class="tag age-badge">${p.age} ${pluralYears(p.age)}</span>` : ""}</h3>
           <div style="font-size:13px; color:var(--text-secondary);">
             📍 ${escapeHtml(p.city || "Город не указан")}${p.district ? `, р-н ${escapeHtml(p.district)}` : ""}
           </div>
@@ -1776,6 +2071,9 @@ function renderReviewItem(
   } = {}
 ) {
   const authorName = escapeHtml(rev.author_name || `${authorFallbackLabel} #${rev.author_user_id}`);
+  const authorAvatar = rev.avatar_url
+    ? `<img class="review-avatar" src="${escapeHtml(rev.avatar_url)}" alt="" />`
+    : `<div class="review-avatar">${escapeHtml((rev.author_name || "?").slice(0, 1).toUpperCase())}</div>`;
   const taskTitle = escapeHtml(rev.task_title || `Заказ #${rev.task_id}`);
   const categoryLabel = rev.task_category
     ? CATEGORY_LABELS[rev.task_category] || escapeHtml(rev.task_category)
@@ -1785,9 +2083,12 @@ function renderReviewItem(
   return `
     <div class="review-item">
       <div class="review-header">
-        <div>
-          <strong>${authorName}</strong>
-          ${dateText ? `<div class="review-date">${escapeHtml(dateText)}</div>` : ""}
+        <div class="review-author">
+          ${authorAvatar}
+          <div>
+            <strong>${authorName}</strong>
+            ${dateText ? `<div class="review-date">${escapeHtml(dateText)}</div>` : ""}
+          </div>
         </div>
         <span class="tag rating-badge">★ ${Number(rev.rating)}/5</span>
       </div>
@@ -1914,6 +2215,9 @@ async function openBidModal(taskId, taskTitle, triggerBtn = null) {
       showToast("Отклик отправлен заказчику!", "success");
       loadData(); // обновит ленту: task.my_bid=true скроет кнопку «Откликнуться»
     } catch (err) {
+      if (handleBirthDateGate(err)) {
+        return;
+      }
       showToast(formatApiError(err), "error");
     } finally {
       isSubmittingBid = false;
@@ -2152,11 +2456,19 @@ async function openCustomerReviewsModal(userId) {
           .join("")
       : `<p style="font-size:13px; color:var(--text-secondary);">Отзывов о заказчике пока нет.</p>`;
 
+    const customerAvatarHtml = customer.avatar_url
+      ? `<img class="profile-avatar" src="${escapeHtml(customer.avatar_url)}" alt="" />`
+      : `<div class="profile-avatar">${escapeHtml((customer.name || "?").slice(0, 1).toUpperCase())}</div>`;
+
     modal.open(
       `Отзывы о заказчике ${customer.name ? escapeHtml(customer.name) : `#${userId}`}`,
       `
-      <div class="profile-stats">
-        <span class="tag rating-badge">${escapeHtml(formatRating(customer.customer_rating_avg, customer.customer_reviews_count))}</span>
+      <div class="profile-header">
+        ${customerAvatarHtml}
+        <div>
+          <h3 style="margin:0 0 2px; font-size:16px;">${customer.name ? escapeHtml(customer.name) : `Заказчик #${userId}`}</h3>
+          <span class="tag rating-badge">${escapeHtml(formatRating(customer.customer_rating_avg, customer.customer_reviews_count))}</span>
+        </div>
       </div>
       <div class="reviews-modal-list">${reviewsHtml}</div>
     `
@@ -2178,6 +2490,8 @@ document.addEventListener("click", async (e) => {
     openLoginModal();
   } else if (target.id === "btnOpenRegister") {
     openRegisterModal();
+  } else if (target.id === "btnAccountSettings") {
+    openAccountSettingsModal();
   } else if (target.id === "btnLogout") {
     try {
       await api.logout();
@@ -2486,5 +2800,6 @@ async function validateSessionOnStartup() {
   if (initialTab && initialTab !== store.state.activeTab) {
     store.setState({ activeTab: initialTab });
   }
+  hashSyncEnabled = true;
   await loadData();
 })();

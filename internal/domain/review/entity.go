@@ -10,17 +10,18 @@ const MaxReviewCommentLength = 2000
 
 // Review представляет отзыв заказчика о работе мастера по завершённому заказу.
 type Review struct {
-	ID              int64
-	TaskID          int64
-	MasterProfileID int64
-	AuthorUserID    int64
-	AuthorName      string // Имя автора из users (заполняется при чтении)
-	TaskTitle       string // Название заказа из tasks (заполняется при чтении)
-	TaskCategory    string // Категория заказа из tasks (заполняется при чтении)
-	Rating          int
-	Comment         string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID               int64
+	TaskID           int64
+	MasterProfileID  int64
+	AuthorUserID     int64
+	AuthorName       string // Имя автора из users (заполняется при чтении)
+	AuthorAvatarPath string // Storage-ключ аватара автора из users (заполняется при чтении)
+	TaskTitle        string // Название заказа из tasks (заполняется при чтении)
+	TaskCategory     string // Категория заказа из tasks (заполняется при чтении)
+	Rating           int
+	Comment          string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // NewReview создаёт и валидирует новый отзыв.
@@ -77,18 +78,19 @@ func (r *Review) Update(actorUserID int64, rating int, comment string) error {
 
 // CustomerReview представляет публичный отзыв исполнителя о заказчике по завершённому заказу.
 type CustomerReview struct {
-	ID              int64
-	TaskID          int64
-	AuthorUserID    int64  // исполнитель
-	CustomerUserID  int64  // заказчик (tasks.author_id)
-	AuthorName      string // display_name исполнителя из master_profiles (заполняется при чтении)
-	AuthorProfileID *int64 // master_profiles.id автора (заполняется при чтении; nil, если анкеты нет)
-	TaskTitle       string // Название заказа из tasks (заполняется при чтении)
-	TaskCategory    string // Категория заказа из tasks (заполняется при чтении)
-	Rating          int
-	Comment         string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID               int64
+	TaskID           int64
+	AuthorUserID     int64  // исполнитель
+	CustomerUserID   int64  // заказчик (tasks.author_id)
+	AuthorName       string // имя исполнителя из users.name (заполняется при чтении)
+	AuthorAvatarPath string // storage-ключ аватара автора из users (заполняется при чтении)
+	AuthorProfileID  *int64 // master_profiles.id автора (заполняется при чтении; nil, если анкеты нет)
+	TaskTitle        string // Название заказа из tasks (заполняется при чтении)
+	TaskCategory     string // Категория заказа из tasks (заполняется при чтении)
+	Rating           int
+	Comment          string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // CustomerSummary — сводка публичного рейтинга заказчика (агрегаты из users).
@@ -98,6 +100,7 @@ type CustomerReview struct {
 type CustomerSummary struct {
 	UserID       int64
 	Name         string
+	AvatarPath   string // storage-ключ аватара заказчика из users (заполняется при чтении)
 	RatingAvg    float64
 	ReviewsCount int
 }

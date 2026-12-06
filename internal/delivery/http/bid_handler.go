@@ -1,7 +1,6 @@
 package http
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"bboard/internal/domain/bid"
 	"bboard/internal/domain/review"
 	"bboard/internal/domain/task"
+	"bboard/internal/domain/user"
 	bidUC "bboard/internal/usecase/bid"
 
 	"github.com/sirupsen/logrus"
@@ -84,13 +84,8 @@ func (h *BidHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req createBidRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode create response request")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -216,8 +211,8 @@ func mapBidToResponse(b *bid.Bid) bidResponse {
 		MasterProfileID:            b.MasterProfileID,
 		ProposedPrice:              b.ProposedPrice,
 		Comment:                    b.Comment,
-		MasterDisplayName:          b.MasterDisplayName,
-		MasterAvatarURL:            b.MasterAvatarURL,
+		MasterDisplayName:          b.MasterName,
+		MasterAvatarURL:            avatarPublicURL(b.MasterAvatarPath),
 		MasterRatingAvg:            b.MasterRatingAvg,
 		MasterReviewsCount:         b.MasterReviewsCount,
 		MasterCompletedOrdersCount: b.MasterCompletedOrdersCount,
@@ -227,6 +222,9 @@ func mapBidToResponse(b *bid.Bid) bidResponse {
 
 func (h *BidHandler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, user.ErrBirthDateRequired):
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error(), Code: "birth_date_required"})
+
 	case errors.Is(err, bid.ErrInvalidTaskID),
 		errors.Is(err, bid.ErrInvalidMasterID),
 		errors.Is(err, bid.ErrInvalidActor),

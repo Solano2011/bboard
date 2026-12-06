@@ -60,18 +60,18 @@ func recalculateCustomerRatingTx(ctx context.Context, tx pgx.Tx, customerUserID 
 
 const customerReviewCols = `
 	cr.id, cr.task_id, cr.author_user_id, cr.customer_user_id,
-	COALESCE(mp.display_name, ''), mp.id,
+	u.name, u.avatar_path, mp.id,
 	t.title, t.category,
 	cr.rating, cr.comment, cr.created_at, cr.updated_at
 `
 
-// Имя АВТОРА отзыва (исполнителя) берём из display_name его профиля: users.name
-// исполнителя — регистрационное имя и наружу не публикуется. Имя получателя отзыва
-// (заказчика) в users.name публично по тем же правилам, что и author_name отзывов
-// об исполнителях в открытом профиле мастера.
+// Имя и аватар АВТОРА отзыва (исполнителя) берём из users: с единым профилем
+// аккаунта регистрационное имя публично наравне с author_name отзывов об
+// исполнителях. master_profiles остаётся в JOIN только ради AuthorProfileID.
 const customerReviewFrom = `
 	FROM customer_reviews cr
 	JOIN tasks t ON t.id = cr.task_id
+	JOIN users u ON u.id = cr.author_user_id
 	LEFT JOIN master_profiles mp ON mp.user_id = cr.author_user_id
 `
 
@@ -283,23 +283,23 @@ func (r *ReviewRepo) DeleteCustomerReview(ctx context.Context, id int64) error {
 // GetCustomerSummary возвращает сводку публичного рейтинга заказчика из users.
 func (r *ReviewRepo) GetCustomerSummary(ctx context.Context, customerUserID int64) (*review.CustomerSummary, error) {
 	query := `
-		SELECT id, name, customer_rating_avg::float8, customer_reviews_count
+		SELECT id, name, avatar_path, customer_rating_avg::float8, customer_reviews_count
 		FROM users
 		WHERE id = $1
 	`
 	var s review.CustomerSummary
-	err := r.pool.QueryRow(ctx, query, customerUserID).Scan(&s.UserID, &s.Name, &s.RatingAvg, &s.ReviewsCount)
+	err := r.pool.QueryRow(ctx, query, customerUserID).Scan(&s.UserID, &s.Name, &s.AvatarPath, &s.RatingAvg, &s.ReviewsCount)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, review.ErrCustomerNotFound
 		}
 		return nil, fmt.Errorf("get customer summary: %w", err)
 	}
-	// users.name публикуем только при наличии отзывов: иначе перебор
-	// /users/{id}/customer-reviews раскрывает регистрационные имена всех пользователей.
-	// У исполнителей регистрационное имя не публикуется вовсе (только display_name).
+	// Имя и аватар публикуем только при наличии отзывов: иначе перебор
+	// /users/{id}/customer-reviews раскрывает профили всех пользователей.
 	if s.ReviewsCount == 0 {
 		s.Name = ""
+		s.AvatarPath = ""
 	}
 	return &s, nil
 }
@@ -308,7 +308,7 @@ func (r *ReviewRepo) scanCustomerReview(row pgx.Row) (*review.CustomerReview, er
 	var rev review.CustomerReview
 	err := row.Scan(
 		&rev.ID, &rev.TaskID, &rev.AuthorUserID, &rev.CustomerUserID,
-		&rev.AuthorName, &rev.AuthorProfileID,
+		&rev.AuthorName, &rev.AuthorAvatarPath, &rev.AuthorProfileID,
 		&rev.TaskTitle, &rev.TaskCategory,
 		&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
 	)
@@ -326,7 +326,7 @@ func (r *ReviewRepo) scanCustomerReviewWithTotal(row pgx.Row) (*review.CustomerR
 	var total int
 	err := row.Scan(
 		&rev.ID, &rev.TaskID, &rev.AuthorUserID, &rev.CustomerUserID,
-		&rev.AuthorName, &rev.AuthorProfileID,
+		&rev.AuthorName, &rev.AuthorAvatarPath, &rev.AuthorProfileID,
 		&rev.TaskTitle, &rev.TaskCategory,
 		&rev.Rating, &rev.Comment, &rev.CreatedAt, &rev.UpdatedAt,
 		&total,

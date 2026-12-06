@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"bboard/internal/domain/master"
 	"bboard/internal/domain/user"
@@ -14,8 +13,6 @@ import (
 
 type UpsertProfileInput struct {
 	UserID           int64
-	DisplayName      string
-	AvatarURL        string
 	About            string
 	City             string
 	District         string
@@ -51,9 +48,9 @@ func (uc *UpsertProfileUseCase) Execute(ctx context.Context, input UpsertProfile
 		return nil, fmt.Errorf("verify user: %w", err)
 	}
 
-	displayName := strings.TrimSpace(input.DisplayName)
-	if displayName == "" {
-		displayName = u.Name
+	// Публичная анкета доступна только аккаунтам с указанной датой рождения (софт-гейт)
+	if u.BirthDate == nil {
+		return nil, user.ErrBirthDateRequired
 	}
 
 	existing, err := uc.masterRepo.GetProfileByUserID(ctx, input.UserID)
@@ -69,8 +66,6 @@ func (uc *UpsertProfileUseCase) Execute(ctx context.Context, input UpsertProfile
 
 		profile, err := master.NewProfile(
 			input.UserID,
-			displayName,
-			input.AvatarURL,
 			input.About,
 			input.City,
 			input.District,
@@ -98,8 +93,6 @@ func (uc *UpsertProfileUseCase) Execute(ctx context.Context, input UpsertProfile
 
 	if err := existing.Update(
 		input.UserID,
-		displayName,
-		input.AvatarURL,
 		input.About,
 		input.City,
 		input.District,

@@ -8,6 +8,7 @@ import (
 	"bboard/internal/domain/bid"
 	"bboard/internal/domain/master"
 	"bboard/internal/domain/task"
+	"bboard/internal/domain/user"
 
 	"github.com/sirupsen/logrus"
 )
@@ -23,6 +24,7 @@ type CreateBidUseCase struct {
 	bidRepo    bid.Repository
 	taskRepo   task.Repository
 	masterRepo master.Repository
+	userRepo   user.Repository
 	log        *logrus.Entry
 }
 
@@ -30,12 +32,14 @@ func NewCreateBidUseCase(
 	bidRepo bid.Repository,
 	taskRepo task.Repository,
 	masterRepo master.Repository,
+	userRepo user.Repository,
 	log *logrus.Logger,
 ) *CreateBidUseCase {
 	return &CreateBidUseCase{
 		bidRepo:    bidRepo,
 		taskRepo:   taskRepo,
 		masterRepo: masterRepo,
+		userRepo:   userRepo,
 		log:        log.WithField("usecase", "bid.create"),
 	}
 }
@@ -45,6 +49,20 @@ func (uc *CreateBidUseCase) Execute(ctx context.Context, input CreateBidInput) (
 		"task_id":       input.TaskID,
 		"actor_user_id": input.ActorUserID,
 	})
+
+	// 0. Отклик доступен только аккаунтам с указанной датой рождения (софт-гейт)
+	actor, err := uc.userRepo.GetByID(ctx, input.ActorUserID)
+	if err != nil {
+		if errors.Is(err, user.ErrUserNotFound) {
+			log.Warn("create response rejected: actor not found")
+			return nil, bid.ErrInvalidActor
+		}
+		return nil, fmt.Errorf("verify actor: %w", err)
+	}
+	if actor.BirthDate == nil {
+		log.Warn("create response rejected: actor birth date is not set")
+		return nil, user.ErrBirthDateRequired
+	}
 
 	// 1. Проверяем, что у пользователя создан профиль мастера и есть хотя бы 1 активная услуга
 	profile, err := uc.masterRepo.GetProfileByUserID(ctx, input.ActorUserID)
@@ -95,8 +113,8 @@ func (uc *CreateBidUseCase) Execute(ctx context.Context, input CreateBidInput) (
 		return nil, fmt.Errorf("create task response: %w", err)
 	}
 
-	newBid.MasterDisplayName = profile.DisplayName
-	newBid.MasterAvatarURL = profile.AvatarURL
+	newBid.MasterName = profile.Name
+	newBid.MasterAvatarPath = profile.AvatarPath
 	newBid.MasterRatingAvg = profile.RatingAvg
 	newBid.MasterReviewsCount = profile.ReviewsCount
 	newBid.MasterCompletedOrdersCount = profile.CompletedOrdersCount

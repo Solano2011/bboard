@@ -1,7 +1,6 @@
 package http
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"bboard/internal/delivery/http/middleware"
 	"bboard/internal/domain/master"
 	"bboard/internal/domain/review"
+	"bboard/internal/domain/user"
 	masterUC "bboard/internal/usecase/master"
 
 	"github.com/sirupsen/logrus"
@@ -55,8 +55,6 @@ func NewMasterHandler(
 }
 
 type upsertProfileRequest struct {
-	DisplayName      string `json:"display_name"`
-	AvatarURL        string `json:"avatar_url"`
 	About            string `json:"about"`
 	City             string `json:"city"`
 	District         string `json:"district"`
@@ -76,8 +74,9 @@ type serviceRequest struct {
 type masterProfileResponse struct {
 	ID                   int64     `json:"id"`
 	UserID               int64     `json:"user_id"`
-	DisplayName          string    `json:"display_name"`
+	DisplayName          string    `json:"display_name"` // имя аккаунта из users
 	AvatarURL            string    `json:"avatar_url,omitempty"`
+	Age                  *int      `json:"age"` // полных лет или null
 	About                string    `json:"about"`
 	City                 string    `json:"city,omitempty"`
 	District             string    `json:"district,omitempty"`
@@ -107,6 +106,7 @@ type catalogServiceResponse struct {
 	masterServiceResponse
 	MasterDisplayName    string  `json:"master_display_name"`
 	MasterAvatarURL      string  `json:"master_avatar_url,omitempty"`
+	MasterAge            *int    `json:"master_age,omitempty"`
 	MasterCity           string  `json:"master_city,omitempty"`
 	MasterDistrict       string  `json:"master_district,omitempty"`
 	RatingAvg            float64 `json:"rating_avg"`
@@ -166,19 +166,14 @@ func (h *MasterHandler) UpsertMyProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req upsertProfileRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
 
 	profile, err := h.upsertProfileUC.Execute(r.Context(), masterUC.UpsertProfileInput{
 		UserID:           userID,
-		DisplayName:      req.DisplayName,
-		AvatarURL:        req.AvatarURL,
 		About:            req.About,
 		City:             req.City,
 		District:         req.District,
@@ -322,8 +317,9 @@ func (h *MasterHandler) ListServices(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		resp = append(resp, catalogServiceResponse{
 			masterServiceResponse: mapServiceToResponse(&item.Service),
-			MasterDisplayName:     item.MasterDisplayName,
-			MasterAvatarURL:       item.MasterAvatarURL,
+			MasterDisplayName:     item.MasterName,
+			MasterAvatarURL:       avatarPublicURL(item.MasterAvatarPath),
+			MasterAge:             item.MasterAge,
 			MasterCity:            item.MasterCity,
 			MasterDistrict:        item.MasterDistrict,
 			RatingAvg:             item.RatingAvg,
@@ -343,11 +339,8 @@ func (h *MasterHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req serviceRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
@@ -382,11 +375,8 @@ func (h *MasterHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req serviceRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
@@ -440,8 +430,9 @@ func mapProfileToResponse(p *master.Profile) masterProfileResponse {
 	return masterProfileResponse{
 		ID:                   p.ID,
 		UserID:               p.UserID,
-		DisplayName:          p.DisplayName,
-		AvatarURL:            p.AvatarURL,
+		DisplayName:          p.Name,
+		AvatarURL:            avatarPublicURL(p.AvatarPath),
+		Age:                  p.Age,
 		About:                p.About,
 		City:                 p.City,
 		District:             p.District,
@@ -477,6 +468,7 @@ func mapReviewToResponse(rev *review.Review) reviewResponse {
 		MasterProfileID: rev.MasterProfileID,
 		AuthorUserID:    rev.AuthorUserID,
 		AuthorName:      rev.AuthorName,
+		AvatarURL:       avatarPublicURL(rev.AuthorAvatarPath),
 		TaskTitle:       rev.TaskTitle,
 		TaskCategory:    rev.TaskCategory,
 		Rating:          rev.Rating,
@@ -488,13 +480,13 @@ func mapReviewToResponse(rev *review.Review) reviewResponse {
 
 func (h *MasterHandler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, user.ErrBirthDateRequired):
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error(), Code: "birth_date_required"})
+
 	case errors.Is(err, master.ErrInvalidUserID),
 		errors.Is(err, master.ErrInvalidProfileID),
-		errors.Is(err, master.ErrEmptyDisplayName),
-		errors.Is(err, master.ErrDisplayNameTooLong),
 		errors.Is(err, master.ErrCityTooLong),
 		errors.Is(err, master.ErrTelegramTooLong),
-		errors.Is(err, master.ErrInvalidAvatarURL),
 		errors.Is(err, master.ErrEmptyContactPhone),
 		errors.Is(err, master.ErrInvalidPhone),
 		errors.Is(err, master.ErrDistrictTooLong),

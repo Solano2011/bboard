@@ -1,7 +1,6 @@
 package master
 
 import (
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -15,10 +14,14 @@ var phoneRegex = regexp.MustCompile(`^\+7\d{10}$`)
 
 // Profile представляет общий профиль мастера (1 на аккаунт user_id).
 type Profile struct {
-	ID                   int64
-	UserID               int64
-	DisplayName          string
-	AvatarURL            string
+	ID     int64
+	UserID int64
+
+	// Публичные имя, аватар и возраст аккаунта (read-поля, заполняются при чтении из users)
+	Name       string
+	AvatarPath string
+	Age        *int
+
 	About                string
 	City                 string
 	District             string
@@ -48,8 +51,9 @@ type Service struct {
 // ServiceCatalogItem объединяет услугу с краткой информацией профиля мастера для каталога.
 type ServiceCatalogItem struct {
 	Service
-	MasterDisplayName    string
-	MasterAvatarURL      string
+	MasterName           string
+	MasterAvatarPath     string
+	MasterAge            *int
 	MasterCity           string
 	MasterDistrict       string
 	RatingAvg            float64
@@ -58,8 +62,6 @@ type ServiceCatalogItem struct {
 }
 
 type profileFields struct {
-	displayName      string
-	avatarURL        string
 	about            string
 	city             string
 	district         string
@@ -92,8 +94,6 @@ func normalizeAndValidatePhone(phone string) (string, error) {
 }
 
 func validateAndNormalizeProfileFields(
-	displayName string,
-	avatarURL string,
 	about string,
 	city string,
 	district string,
@@ -101,22 +101,6 @@ func validateAndNormalizeProfileFields(
 	telegram string,
 	isContactsPublic bool,
 ) (profileFields, error) {
-	displayName = strings.TrimSpace(displayName)
-	if displayName == "" {
-		return profileFields{}, ErrEmptyDisplayName
-	}
-	if len([]rune(displayName)) > 120 {
-		return profileFields{}, ErrDisplayNameTooLong
-	}
-
-	avatarURL = strings.TrimSpace(avatarURL)
-	if avatarURL != "" {
-		parsed, err := url.Parse(avatarURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return profileFields{}, ErrInvalidAvatarURL
-		}
-	}
-
 	normalizedPhone, err := normalizeAndValidatePhone(contactPhone)
 	if err != nil {
 		return profileFields{}, err
@@ -138,8 +122,6 @@ func validateAndNormalizeProfileFields(
 	}
 
 	return profileFields{
-		displayName:      displayName,
-		avatarURL:        avatarURL,
 		about:            strings.TrimSpace(about),
 		city:             city,
 		district:         district,
@@ -152,8 +134,6 @@ func validateAndNormalizeProfileFields(
 // NewProfile создаёт и валидирует общий профиль мастера.
 func NewProfile(
 	userID int64,
-	displayName string,
-	avatarURL string,
 	about string,
 	city string,
 	district string,
@@ -166,7 +146,7 @@ func NewProfile(
 	}
 
 	fields, err := validateAndNormalizeProfileFields(
-		displayName, avatarURL, about, city, district, contactPhone, telegram, isContactsPublic,
+		about, city, district, contactPhone, telegram, isContactsPublic,
 	)
 	if err != nil {
 		return nil, err
@@ -175,8 +155,6 @@ func NewProfile(
 	now := time.Now().UTC()
 	return &Profile{
 		UserID:           userID,
-		DisplayName:      fields.displayName,
-		AvatarURL:        fields.avatarURL,
 		About:            fields.about,
 		City:             fields.city,
 		District:         fields.district,
@@ -191,8 +169,6 @@ func NewProfile(
 // Update обновляет общие данные профиля мастера с проверкой прав владельца.
 func (p *Profile) Update(
 	actorID int64,
-	displayName string,
-	avatarURL string,
 	about string,
 	city string,
 	district string,
@@ -205,14 +181,12 @@ func (p *Profile) Update(
 	}
 
 	fields, err := validateAndNormalizeProfileFields(
-		displayName, avatarURL, about, city, district, contactPhone, telegram, isContactsPublic,
+		about, city, district, contactPhone, telegram, isContactsPublic,
 	)
 	if err != nil {
 		return err
 	}
 
-	p.DisplayName = fields.displayName
-	p.AvatarURL = fields.avatarURL
 	p.About = fields.about
 	p.City = fields.city
 	p.District = fields.district

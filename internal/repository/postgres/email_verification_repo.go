@@ -118,8 +118,8 @@ func (r *EmailVerificationRepo) VerifyCodeAndCreateUser(
 		}
 
 		insertUserQuery := `
-			INSERT INTO users (name, email, phone, role, password_hash, email_verified_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO users (name, email, phone, role, password_hash, birth_date, avatar_path, email_verified_at, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING id
 		`
 		err := tx.QueryRow(
@@ -130,6 +130,8 @@ func (r *EmailVerificationRepo) VerifyCodeAndCreateUser(
 			u.Phone,
 			u.Role,
 			u.PasswordHash,
+			u.BirthDate,
+			u.AvatarPath,
 			u.EmailVerifiedAt,
 			u.CreatedAt,
 			u.UpdatedAt,
@@ -189,11 +191,6 @@ func (r *EmailVerificationRepo) verifyAndConsumeCode(
 	now time.Time,
 	onVerified func(tx pgx.Tx) error,
 ) error {
-	if !purpose.IsValid() {
-		return fmt.Errorf("invalid verification purpose %q", purpose)
-	}
-	email = strings.ToLower(strings.TrimSpace(email))
-
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin verify code tx: %w", err)
@@ -202,6 +199,27 @@ func (r *EmailVerificationRepo) verifyAndConsumeCode(
 		_ = tx.Rollback(ctx)
 	}()
 
+	return r.consumeCodeTx(ctx, tx, email, purpose, codeHash, now, onVerified)
+}
+
+// consumeCodeTx выполняет проверку и погашение кода в переданной транзакции:
+// SELECT ... FOR UPDATE, проверки used/expired/attempts, constant-time сравнение
+// хэша, отметка used_at и вызов onVerified. При неверном коде попытка фиксируется
+// отдельным коммитом. Транзакцию открывает и завершает вызывающая сторона.
+func (r *EmailVerificationRepo) consumeCodeTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	email string,
+	purpose auth.VerificationPurpose,
+	codeHash string,
+	now time.Time,
+	onVerified func(tx pgx.Tx) error,
+) error {
+	if !purpose.IsValid() {
+		return fmt.Errorf("invalid verification purpose %q", purpose)
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+
 	var rec auth.EmailVerificationCode
 	selectQuery := `
 		SELECT id, code_hash, expires_at, attempts, max_attempts, used_at
@@ -209,7 +227,7 @@ func (r *EmailVerificationRepo) verifyAndConsumeCode(
 		WHERE email = $1 AND purpose = $2
 		FOR UPDATE
 	`
-	err = tx.QueryRow(ctx, selectQuery, email, purpose).Scan(
+	err := tx.QueryRow(ctx, selectQuery, email, purpose).Scan(
 		&rec.ID,
 		&rec.CodeHash,
 		&rec.ExpiresAt,
@@ -260,4 +278,57 @@ func (r *EmailVerificationRepo) verifyAndConsumeCode(
 		return fmt.Errorf("commit verify code tx: %w", err)
 	}
 	return nil
+}
+
+// VerifyCodeAndChangePassword проверяет код смены пароля для авторизованного пользователя,
+// обновляет пароль и отзывает все refresh-токены (включая текущую сессию) в одной транзакции.
+func (r *EmailVerificationRepo) VerifyCodeAndChangePassword(
+	ctx context.Context,
+	userID int64,
+	codeHash, newPasswordHash string,
+	now time.Time,
+) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin verify code tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Блокируем строку пользователя: фиксируем email для поиска кода и исключаем
+	// одновременную смену пароля по двум кодам
+	var email string
+	if err := tx.QueryRow(ctx, `SELECT email FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&email); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return user.ErrUserNotFound
+		}
+		return fmt.Errorf("lock user for password change: %w", err)
+	}
+
+	return r.consumeCodeTx(ctx, tx, email, auth.PurposePasswordChange, codeHash, now, func(tx pgx.Tx) error {
+		updateUserQuery := `
+			UPDATE users
+			SET password_hash = $1,
+			    updated_at = $2
+			WHERE id = $3
+		`
+		cmdTag, err := tx.Exec(ctx, updateUserQuery, newPasswordHash, now, userID)
+		if err != nil {
+			return fmt.Errorf("update password for user: %w", err)
+		}
+		if cmdTag.RowsAffected() == 0 {
+			return user.ErrUserNotFound
+		}
+
+		revokeTokensQuery := `
+			UPDATE refresh_tokens
+			SET revoked_at = $1
+			WHERE user_id = $2 AND revoked_at IS NULL
+		`
+		if _, err := tx.Exec(ctx, revokeTokensQuery, now, userID); err != nil {
+			return fmt.Errorf("revoke refresh tokens after password change: %w", err)
+		}
+		return nil
+	})
 }

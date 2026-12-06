@@ -11,6 +11,14 @@ var (
 	ErrEmptyPassword = errors.New("password hash cannot be empty")
 	ErrInvalidRole   = errors.New("invalid user role")
 
+	// Ошибки валидации профиля аккаунта и аватара
+	ErrBirthDateRequired   = errors.New("birth date is required: set it in account settings")
+	ErrInvalidBirthDate    = errors.New("birth date must correspond to age between 14 and 100 years")
+	ErrNameTooLong         = errors.New("user name must not exceed 100 characters")
+	ErrEmptyAvatarFile     = errors.New("avatar file cannot be empty")
+	ErrAvatarTooLarge      = errors.New("avatar must not exceed 2 MB and 4096x4096 pixels")
+	ErrInvalidAvatarFormat = errors.New("avatar must be a valid JPEG or PNG image")
+
 	// Ошибки состояния / хранилища / прав
 	ErrUserNotFound        = errors.New("user not found")
 	ErrUserAlreadyExist    = errors.New("user with this email already exists")

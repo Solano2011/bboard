@@ -147,6 +147,29 @@ class HttpClient {
     return this.request("/auth/me");
   }
 
+  // Account settings
+  updateAccountProfile(payload) {
+    return this.request("/account/profile", { method: "PUT", body: payload });
+  }
+
+  sendPasswordChangeCode() {
+    return this.request("/account/password/send-code", { method: "POST", body: {} });
+  }
+
+  confirmPasswordChange(payload) {
+    return this.request("/account/password/confirm", { method: "POST", body: payload });
+  }
+
+  uploadAccountAvatar(file) {
+    const fd = new FormData();
+    fd.append("avatar", file);
+    return this.request("/account/avatar", { method: "POST", body: fd });
+  }
+
+  deleteAccountAvatar() {
+    return this.request("/account/avatar", { method: "DELETE" });
+  }
+
   // Tasks
   listTasks(filters) {
     return this.request("/tasks", { query: filters });

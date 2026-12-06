@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -140,13 +139,8 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	actorRole, _ := middleware.UserRoleFromContext(r.Context())
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req createTaskRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode create task request")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -186,13 +180,8 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req createTaskRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode update task request")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -431,13 +420,8 @@ func (h *TaskHandler) AssignMaster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var req assignMasterRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		h.log.WithError(err).Warn("failed to decode assign master request")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
@@ -767,6 +751,9 @@ func mapTaskToResponse(t *task.Task, currentUserID int64, currentUserRole user.R
 
 func (h *TaskHandler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, user.ErrBirthDateRequired):
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error(), Code: "birth_date_required"})
+
 	case errors.Is(err, task.ErrEmptyTitle),
 		errors.Is(err, task.ErrTitleTooShort),
 		errors.Is(err, task.ErrEmptyDescription),

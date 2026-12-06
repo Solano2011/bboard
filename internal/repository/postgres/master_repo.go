@@ -26,15 +26,15 @@ func NewMasterRepo(pool *pgxpool.Pool) *MasterRepo {
 func (r *MasterRepo) CreateProfile(ctx context.Context, p *master.Profile) error {
 	query := `
 		INSERT INTO master_profiles (
-			user_id, display_name, avatar_url, about, city, district,
+			user_id, about, city, district,
 			contact_phone, telegram, is_contacts_public, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id
 	`
 	err := r.pool.QueryRow(
 		ctx, query,
-		p.UserID, p.DisplayName, p.AvatarURL, p.About, p.City, p.District,
+		p.UserID, p.About, p.City, p.District,
 		p.ContactPhone, p.Telegram, p.IsContactsPublic, p.CreatedAt, p.UpdatedAt,
 	).Scan(&p.ID)
 	if err != nil {
@@ -52,26 +52,29 @@ func (r *MasterRepo) CreateProfile(ctx context.Context, p *master.Profile) error
 	return nil
 }
 
+// profileSelectBase читает профиль вместе с публичными именем, аватаром и возрастом
+// аккаунта из users (единый профиль — master_profiles их больше не хранит).
+const profileSelectBase = `
+	SELECT mp.id, mp.user_id, u.name, u.avatar_path,
+	       CASE WHEN u.birth_date IS NULL THEN NULL
+	            ELSE DATE_PART('year', age(CURRENT_DATE, u.birth_date))::int END,
+	       mp.about, mp.city, mp.district, mp.contact_phone, mp.telegram, mp.is_contacts_public,
+	       mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count,
+	       mp.created_at, mp.updated_at
+	FROM master_profiles mp
+	JOIN users u ON u.id = mp.user_id
+`
+
 func (r *MasterRepo) GetProfileByID(ctx context.Context, id int64) (*master.Profile, error) {
-	query := `
-		SELECT id, user_id, display_name, avatar_url, about, city, district,
-		       contact_phone, telegram, is_contacts_public,
-		       rating_avg::float8, reviews_count, completed_orders_count,
-		       created_at, updated_at
-		FROM master_profiles
-		WHERE id = $1
+	query := profileSelectBase + `
+		WHERE mp.id = $1
 	`
 	return r.scanProfile(r.pool.QueryRow(ctx, query, id))
 }
 
 func (r *MasterRepo) GetProfileByUserID(ctx context.Context, userID int64) (*master.Profile, error) {
-	query := `
-		SELECT id, user_id, display_name, avatar_url, about, city, district,
-		       contact_phone, telegram, is_contacts_public,
-		       rating_avg::float8, reviews_count, completed_orders_count,
-		       created_at, updated_at
-		FROM master_profiles
-		WHERE user_id = $1
+	query := profileSelectBase + `
+		WHERE mp.user_id = $1
 	`
 	return r.scanProfile(r.pool.QueryRow(ctx, query, userID))
 }
@@ -79,7 +82,8 @@ func (r *MasterRepo) GetProfileByUserID(ctx context.Context, userID int64) (*mas
 func (r *MasterRepo) scanProfile(row pgx.Row) (*master.Profile, error) {
 	var p master.Profile
 	err := row.Scan(
-		&p.ID, &p.UserID, &p.DisplayName, &p.AvatarURL, &p.About, &p.City, &p.District,
+		&p.ID, &p.UserID, &p.Name, &p.AvatarPath, &p.Age,
+		&p.About, &p.City, &p.District,
 		&p.ContactPhone, &p.Telegram, &p.IsContactsPublic,
 		&p.RatingAvg, &p.ReviewsCount, &p.CompletedOrdersCount,
 		&p.CreatedAt, &p.UpdatedAt,
@@ -96,13 +100,13 @@ func (r *MasterRepo) scanProfile(row pgx.Row) (*master.Profile, error) {
 func (r *MasterRepo) UpdateProfile(ctx context.Context, p *master.Profile) error {
 	query := `
 		UPDATE master_profiles
-		SET display_name = $1, avatar_url = $2, about = $3, city = $4, district = $5,
-		    contact_phone = $6, telegram = $7, is_contacts_public = $8, updated_at = $9
-		WHERE id = $10
+		SET about = $1, city = $2, district = $3,
+		    contact_phone = $4, telegram = $5, is_contacts_public = $6, updated_at = $7
+		WHERE id = $8
 	`
 	cmdTag, err := r.pool.Exec(
 		ctx, query,
-		p.DisplayName, p.AvatarURL, p.About, p.City, p.District,
+		p.About, p.City, p.District,
 		p.ContactPhone, p.Telegram, p.IsContactsPublic, p.UpdatedAt, p.ID,
 	)
 	if err != nil {
@@ -413,10 +417,14 @@ func (r *MasterRepo) ListCatalogServices(ctx context.Context, filter master.Serv
 	query := `
 		SELECT ms.id, ms.master_profile_id, ms.category, ms.title, ms.experience_description,
 		       ms.price, ms.is_active, ms.created_at, ms.updated_at,
-		       mp.display_name, mp.avatar_url, mp.city, mp.district,
+		       u.name, u.avatar_path,
+		       CASE WHEN u.birth_date IS NULL THEN NULL
+		            ELSE DATE_PART('year', age(CURRENT_DATE, u.birth_date))::int END,
+		       mp.city, mp.district,
 		       mp.rating_avg::float8, mp.reviews_count, mp.completed_orders_count
 		FROM master_services ms
 		JOIN master_profiles mp ON mp.id = ms.master_profile_id
+		JOIN users u ON u.id = mp.user_id
 	`
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
@@ -436,7 +444,8 @@ func (r *MasterRepo) ListCatalogServices(ctx context.Context, filter master.Serv
 		if err := rows.Scan(
 			&item.ID, &item.MasterProfileID, &item.Category, &item.Title, &item.ExperienceDescription,
 			&item.Price, &item.IsActive, &item.CreatedAt, &item.UpdatedAt,
-			&item.MasterDisplayName, &item.MasterAvatarURL, &item.MasterCity, &item.MasterDistrict,
+			&item.MasterName, &item.MasterAvatarPath, &item.MasterAge,
+			&item.MasterCity, &item.MasterDistrict,
 			&item.RatingAvg, &item.ReviewsCount, &item.CompletedOrdersCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan catalog service row: %w", err)

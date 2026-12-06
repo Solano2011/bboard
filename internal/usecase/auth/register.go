@@ -22,6 +22,7 @@ type RegisterInput struct {
 	Name            string
 	Email           string
 	Phone           string
+	BirthDate       string // ISO (ГГГГ-ММ-ДД), возраст 14–100 обязателен
 	Password        string
 	PasswordConfirm string
 	Code            string
@@ -85,6 +86,12 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, input RegisterInput) (*A
 		return nil, domainAuth.ErrInvalidVerificationCode
 	}
 
+	birthDate, err := parseBirthDate(input.BirthDate)
+	if err != nil {
+		log.Warn("registration rejected: invalid birth date")
+		return nil, err
+	}
+
 	existingUser, err := uc.userRepo.GetByEmail(ctx, normalizedEmail)
 	if err != nil && !errors.Is(err, user.ErrUserNotFound) {
 		log.WithError(err).Error("failed to check existing user by email")
@@ -101,7 +108,7 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, input RegisterInput) (*A
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
 
-	newUser, err := user.NewUser(name, normalizedEmail, input.Phone, passwordHash)
+	newUser, err := user.NewUser(name, normalizedEmail, input.Phone, birthDate, passwordHash)
 	if err != nil {
 		log.WithError(err).Warn("registration rejected: domain validation failed")
 		return nil, err
@@ -157,4 +164,17 @@ func isValidSixDigitCode(code string) bool {
 		}
 	}
 	return true
+}
+
+// parseBirthDate парсит дату рождения в формате ISO (ГГГГ-ММ-ДД).
+func parseBirthDate(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, user.ErrBirthDateRequired
+	}
+	date, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		return nil, user.ErrInvalidBirthDate
+	}
+	return &date, nil
 }

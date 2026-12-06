@@ -10,13 +10,14 @@ const (
 	VerificationResendWindow = 2 * time.Minute
 	MaxVerificationAttempts  = 5
 
-	PurposeRegister      VerificationPurpose = "register"
-	PurposePasswordReset VerificationPurpose = "password_reset"
+	PurposeRegister       VerificationPurpose = "register"
+	PurposePasswordReset  VerificationPurpose = "password_reset"
+	PurposePasswordChange VerificationPurpose = "password_change"
 )
 
 // IsValid проверяет, является ли назначение кода допустимым.
 func (p VerificationPurpose) IsValid() bool {
-	return p == PurposeRegister || p == PurposePasswordReset
+	return p == PurposeRegister || p == PurposePasswordReset || p == PurposePasswordChange
 }
 
 // RefreshToken представляет сущность долгоживущего токена обновления сессии.

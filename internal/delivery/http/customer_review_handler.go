@@ -1,7 +1,6 @@
 package http
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,7 +20,8 @@ type customerReviewResponse struct {
 	TaskID          int64     `json:"task_id"`
 	AuthorUserID    int64     `json:"author_user_id"`
 	AuthorProfileID *int64    `json:"author_profile_id,omitempty"` // для ссылки «Профиль исполнителя»
-	AuthorName      string    `json:"author_name"`                 // display_name исполнителя, не users.name
+	AuthorName      string    `json:"author_name"`                 // имя исполнителя из users.name
+	AvatarURL       string    `json:"avatar_url,omitempty"`        // аватар автора из users
 	TaskTitle       string    `json:"task_title,omitempty"`
 	TaskCategory    string    `json:"task_category,omitempty"`
 	Rating          int       `json:"rating"`
@@ -32,7 +32,8 @@ type customerReviewResponse struct {
 
 type customerSummaryResponse struct {
 	ID                   int64   `json:"id"`
-	Name                 string  `json:"name"` // имя заказчика: публично, как author_name отзывов об исполнителях
+	Name                 string  `json:"name"` // имя заказчика из users.name: публично при наличии отзывов
+	AvatarURL            string  `json:"avatar_url,omitempty"`
 	CustomerRatingAvg    float64 `json:"customer_rating_avg"`
 	CustomerReviewsCount int     `json:"customer_reviews_count"`
 }
@@ -50,6 +51,7 @@ func mapCustomerReviewToResponse(rev *review.CustomerReview) customerReviewRespo
 		AuthorUserID:    rev.AuthorUserID,
 		AuthorProfileID: rev.AuthorProfileID,
 		AuthorName:      rev.AuthorName,
+		AvatarURL:       avatarPublicURL(rev.AuthorAvatarPath),
 		TaskTitle:       rev.TaskTitle,
 		TaskCategory:    rev.TaskCategory,
 		Rating:          rev.Rating,
@@ -68,6 +70,7 @@ func mapCustomerReviewsList(out *reviewUC.CustomerReviewsOutput) customerReviews
 		Customer: customerSummaryResponse{
 			ID:                   out.Summary.UserID,
 			Name:                 out.Summary.Name,
+			AvatarURL:            avatarPublicURL(out.Summary.AvatarPath),
 			CustomerRatingAvg:    out.Summary.RatingAvg,
 			CustomerReviewsCount: out.Summary.ReviewsCount,
 		},
@@ -112,11 +115,8 @@ func (h *ReviewHandler) CreateCustomerReview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req customerReviewRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
@@ -149,11 +149,8 @@ func (h *ReviewHandler) UpdateCustomerReview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req customerReviewRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req, 1<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON payload"})
 		return
 	}
