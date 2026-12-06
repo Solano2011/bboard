@@ -256,7 +256,6 @@ function renderNavbar(state) {
   if (filtersBar) {
     filtersBar.style.display = hideFilters ? "none" : "flex";
   }
-  document.getElementById("filterStatus").style.display = state.activeTab === "tasks" ? "inline-block" : "none";
 
   if (state.user) {
     const rolePill = state.user.role && state.user.role !== "user" ? ` ${formatRoleBadge(state.user.role)}` : "";
@@ -2699,7 +2698,7 @@ document.addEventListener("click", async (e) => {
       filters: {
         category: document.getElementById("filterCategory").value,
         city: document.getElementById("filterCity").value,
-        status: document.getElementById("filterStatus").value,
+        status: "open", // лента всегда только открытые задачи (селект статусов удалён)
       },
     });
     loadData();

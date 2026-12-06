@@ -10,7 +10,7 @@ class Store {
       filters: {
         category: "",
         city: "",
-        status: "open",
+        status: "open", // лента всегда запрашивает только открытые задачи, параметр шлётся в API намеренно
       },
       tasks: [],
       masters: [],
