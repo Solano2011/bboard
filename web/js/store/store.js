@@ -22,6 +22,9 @@ class Store {
       myBidsTotal: 0,
       myCustomerReviews: null, // отзывы о заказчике: null = ещё не загружались (лениво)
       cabinetOpenCard: null, // null | "executor" | "customer" — перевёрнутая flip-карточка кабинета
+      cabinetSpoilers: { executorServices: false, executorBids: false, customerTasks: false }, // раскрытые спойлеры кабинета
+      openTaskDetailId: null, // id задачи из ленты, открытой в полноэкранной детальной карточке
+      openTaskDetailTask: null, // снапшот задачи для оверлея: переживает выход задачи из фильтра ленты
       profileDraft: null, // черновик формы профиля исполнителя (переживает перерендеры)
       adminUsers: [],
       adminSearch: "",
@@ -62,6 +65,9 @@ class Store {
       myBidsTotal: 0,
       myCustomerReviews: null,
       cabinetOpenCard: null,
+      cabinetSpoilers: { executorServices: false, executorBids: false, customerTasks: false },
+      openTaskDetailId: null,
+      openTaskDetailTask: null,
       profileDraft: null,
       adminUsers: [],
       adminSearch: "",

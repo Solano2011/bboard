@@ -17,6 +17,9 @@
   --danger: #ef4444;
   --danger-soft: #fef2f2;
 
+  --neutral: #8492a6;
+  --neutral-soft: #f1f4f8;
+
   --border: #e2e8f0;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -1036,6 +1039,84 @@ body {
   background: var(--warning-soft, #fffbeb);
 }
 
+/* Спойлеры кабинета и модалки настроек: нативные details/summary без маркера,
+   summary стилизован как кнопка-заголовок с индикатором ▸/▾ (без анимаций —
+   раскрытие не должно зависеть от prefers-reduced-motion) */
+.cabinet-spoiler {
+  margin-top: 18px;
+}
+
+.cabinet-spoiler summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-surface, #ffffff);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, #182230);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.cabinet-spoiler summary::-webkit-details-marker {
+  display: none;
+}
+
+.cabinet-spoiler summary:hover {
+  background: var(--bg-subtle, #eef2f6);
+}
+
+.cabinet-spoiler-arrow::before {
+  content: "▸";
+  font-size: 13px;
+  color: var(--text-secondary, #526071);
+}
+
+.cabinet-spoiler[open] .cabinet-spoiler-arrow::before {
+  content: "▾";
+}
+
+.cabinet-spoiler-label {
+  flex: 1;
+  text-align: left;
+}
+
+.cabinet-spoiler-body {
+  padding-top: 12px;
+}
+
+/* Вариант в модалке настроек: без отступа секции, summary вместо h4-заголовка */
+.account-settings-spoiler {
+  margin-top: 0;
+}
+
+/* Цветные панели групп статусов: полупрозрачный фон тона поверх --bg-surface
+   + цветной чип в заголовке (по образцу .status-*) */
+.cabinet-status-section {
+  margin-top: 0;
+  padding: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-md, 10px);
+}
+
+.cabinet-status-section + .cabinet-status-section {
+  margin-top: 12px;
+}
+
+.cabinet-status--success { background: rgba(16, 185, 129, 0.08); } /* var(--success) */
+.cabinet-status--warning { background: rgba(245, 158, 11, 0.1); } /* var(--warning) */
+.cabinet-status--neutral { background: rgba(132, 146, 166, 0.1); } /* var(--neutral) */
+.cabinet-status--danger { background: rgba(239, 68, 68, 0.08); } /* var(--danger) */
+
+.cabinet-status-chip--success { background: var(--success-soft, #ecfdf5); color: var(--success, #10b981); }
+.cabinet-status-chip--warning { background: var(--warning-soft, #fffbeb); color: var(--warning, #f59e0b); }
+.cabinet-status-chip--neutral { background: var(--neutral-soft, #f1f4f8); color: var(--neutral, #8492a6); }
+.cabinet-status-chip--danger { background: var(--danger-soft, #fef2f2); color: var(--danger, #ef4444); }
+
 .customer-rating-badge {
   cursor: pointer;
   border: none;
@@ -1055,3 +1136,184 @@ body {
     transition: none;
   }
 }
+
+/* Task feed: превью-карточки ленты и полноэкранная детальная карточка */
+
+/* Фон под открытым оверлеем не скроллится (дополнение к overscroll-behavior) */
+body.task-detail-open {
+  overflow: hidden;
+}
+
+.task-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 16px 20px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background-color: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-lg, 14px);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.task-preview-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-flat-hover, 0 6px 18px rgba(24, 34, 48, 0.06));
+  border-color: #cbd5e1;
+}
+
+.task-preview-card:focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+
+.task-preview-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.task-preview-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary, #182230);
+  /* Название — максимум две строки, чтобы превью держали одинаковую высоту */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.task-preview-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #e2e8f0);
+  font-size: 13px;
+  color: var(--text-muted, #8492a6);
+}
+
+.task-preview-meta .price {
+  font-size: 16px;
+}
+
+.task-detail-overlay {
+  /* Слой между navbar (20) и модалками (50): модалки открываются поверх оверлея */
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 16px;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: task-detail-fade 0.18s ease;
+}
+
+.task-detail-back {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.task-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 800px;
+  animation: task-detail-rise 0.2s ease;
+}
+
+.task-detail-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  background-color: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-lg, 14px);
+}
+
+.task-detail-thumb {
+  width: 96px;
+  height: 72px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+  cursor: pointer;
+  background: none;
+}
+
+.task-detail-thumb:hover {
+  border-color: var(--primary, #2563eb);
+}
+
+.task-detail-thumb:focus-visible {
+  outline: 2px solid var(--primary, #2563eb);
+  outline-offset: 2px;
+}
+
+.task-detail-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+@keyframes task-detail-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes task-detail-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 640px) {
+  .task-detail-overlay {
+    padding: 12px;
+  }
+
+  .task-detail-card {
+    /* Детальная карточка на весь вьюпорт мобильного экрана */
+    max-width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-detail-overlay,
+  .task-detail-card,
+  .task-preview-card {
+    /* Появление и hover без анимации — паттерн flip-карточек кабинета */
+    animation: none;
+    transition: none;
+  }
+}
+

@@ -160,7 +160,8 @@ export function renderTaskCard(task, currentUser, options = {}) {
     `;
   }
 
-  if (Array.isArray(task.photos) && task.photos.length > 0) {
+  // В детальном оверлее кнопка не нужна: там фото показываются инлайн-миниатюрами
+  if (!options.hidePhotosButton && Array.isArray(task.photos) && task.photos.length > 0) {
     actionsHtml += `
       <button class="btn btn-secondary btn-sm" data-action="view-task-photos" data-task-id="${task.id}">
         📷 Посмотреть фото (${task.photos.length})
@@ -227,7 +228,7 @@ export function renderTaskCard(task, currentUser, options = {}) {
       <div>
         <div class="card-top">
           <span class="tag">${CATEGORY_LABELS[task.category] || escapeHtml(task.category)}</span>
-          <span class="tag status-${task.status}">${STATUS_LABELS[task.status] || task.status}</span>
+          <span class="tag status-${escapeHtml(task.status)}">${STATUS_LABELS[task.status] || escapeHtml(task.status)}</span>
         </div>
         <h3 class="card-title">${escapeHtml(task.title)}</h3>
         <p class="card-desc">${escapeHtml(task.description)}</p>
@@ -245,5 +246,28 @@ export function renderTaskCard(task, currentUser, options = {}) {
         ${actionsHtml ? `<div class="card-actions">${actionsHtml}</div>` : ""}
       </div>
     </article>
+  `;
+}
+
+// Компактная превью-карточка для ленты заказов: клик по всей карточке (мышью или
+// Enter/Space — нативная семантика кнопки) открывает полноэкранную детальную
+// карточку (taskDetail.js). Полную разметку с действиями см. renderTaskCard.
+export function renderTaskPreviewCard(task) {
+  const locationText = task.district
+    ? `${escapeHtml(task.city || "Город не указан")}, р-н ${escapeHtml(task.district)}`
+    : escapeHtml(task.city || "Город не указан");
+
+  return `
+    <button type="button" class="task-preview-card" data-action="open-task-detail" data-task-id="${task.id}">
+      <span class="task-preview-top">
+        <span class="tag">${CATEGORY_LABELS[task.category] || escapeHtml(task.category)}</span>
+        <span class="tag status-${escapeHtml(task.status)}">${STATUS_LABELS[task.status] || escapeHtml(task.status)}</span>
+      </span>
+      <span class="task-preview-title" role="heading" aria-level="3">${escapeHtml(task.title)}</span>
+      <span class="task-preview-meta">
+        <span class="price">${Number(task.budget).toLocaleString("ru-RU")} ₽</span>
+        <span>📍 ${locationText}</span>
+      </span>
+    </button>
   `;
 }

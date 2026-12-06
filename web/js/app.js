@@ -1,6 +1,7 @@
 import { api } from "./api/httpClient.js";
 import { store } from "./store/store.js";
-import { renderTaskCard } from "./components/taskCard.js";
+import { renderTaskCard, renderTaskPreviewCard } from "./components/taskCard.js";
+import { renderTaskDetailOverlay } from "./components/taskDetail.js";
 import { renderMasterCard } from "./components/masterCard.js";
 import { ModalManager, showToast } from "./components/modals.js";
 import { CATEGORIES, CATEGORY_LABELS, renderCategoryOptions } from "./constants/categories.js";
@@ -61,14 +62,75 @@ function normalizePhone(raw, required = false) {
   return cleaned;
 }
 
-// Поиск задачи по всем спискам: сначала личные (актуальнее), затем публичная лента
+// Поиск задачи по спискам. Приоритет зависит от вкладки: на «Ленте» свежая копия
+// приходит в state.tasks (обновляется на каждый loadData), в кабинете — в
+// myTasks/myBids. Список другой вкладки — только fallback: его копия может быть
+// протухшей (кабинет мог не перезагружаться после чужих изменений), и приоритет
+// ей отдавать нельзя — иначе оверлей/действия работают с устаревшим статусом.
 function findTask(taskId) {
   const id = Number(taskId);
-  const inMyTasks = (store.state.myTasks || []).find((t) => t.id === id);
-  if (inMyTasks) return inMyTasks;
-  const inMyBid = (store.state.myBids || []).find((b) => b.task && b.task.id === id);
-  if (inMyBid) return inMyBid.task;
-  return (store.state.tasks || []).find((t) => t.id === id) || null;
+  const inList = (list, pick = (item) => item) =>
+    (list || []).map(pick).find((t) => t && t.id === id) || null;
+  const candidates =
+    store.state.activeTab === "tasks"
+      ? [inList(store.state.tasks), inList(store.state.myTasks), inList(store.state.myBids, (b) => b.task)]
+      : [inList(store.state.myTasks), inList(store.state.myBids, (b) => b.task), inList(store.state.tasks)];
+  return candidates.find(Boolean) || null;
+}
+
+// Закрытие полноэкранной детальной карточки с возвратом фокуса на превью-карточку
+function closeTaskDetail() {
+  const taskId = store.state.openTaskDetailId;
+  if (taskId == null) return;
+  store.setState({ openTaskDetailId: null, openTaskDetailTask: null });
+  document.querySelector(`.task-preview-card[data-task-id="${taskId}"]`)?.focus();
+}
+
+// Снапшот детальной карточки должен отражать свежий статус: после мутаций задача
+// может покинуть выборку фильтра ленты (например, «Открытые» после отмены), и
+// оверлей рисуется из снапшота. Бэкенд возвращает обновлённый taskResponse.
+function syncTaskDetailSnapshot(taskResponse) {
+  const openId = store.state.openTaskDetailId;
+  if (openId != null && taskResponse && Number(taskResponse.id) === Number(openId)) {
+    store.setState({ openTaskDetailTask: taskResponse }, { silent: true });
+  }
+}
+
+// Синхронизация фото в снапшоте после удаления/загрузки из формы редактирования
+function syncTaskDetailPhotos(taskId, { removedIds = [], addedPhotos = [] } = {}) {
+  const openId = store.state.openTaskDetailId;
+  const snapshot = store.state.openTaskDetailTask;
+  if (openId == null || Number(openId) !== Number(taskId) || !snapshot) return;
+  const remaining = (snapshot.photos || []).filter((p) => !removedIds.includes(p.id));
+  store.setState(
+    { openTaskDetailTask: { ...snapshot, photos: [...remaining, ...addedPhotos] } },
+    { silent: true }
+  );
+}
+
+// Отзывы в снапшоте: create/update возвращают review-объект, delete — нет,
+// поэтому удаление матчим по id отзыва внутри снапшота
+function syncTaskDetailReview(taskId, field, reviewResponse) {
+  const openId = store.state.openTaskDetailId;
+  const snapshot = store.state.openTaskDetailTask;
+  if (openId == null || Number(openId) !== Number(taskId) || !snapshot) return;
+  store.setState({ openTaskDetailTask: { ...snapshot, [field]: reviewResponse } }, { silent: true });
+}
+
+function clearTaskDetailReview(field, reviewId) {
+  const snapshot = store.state.openTaskDetailTask;
+  if (!snapshot || Number(snapshot[field]?.id) !== Number(reviewId)) return;
+  store.setState({ openTaskDetailTask: { ...snapshot, [field]: null } }, { silent: true });
+}
+
+// Точечный патч снапшота для мутаций, ответ которых не является taskResponse
+// (например, createBid: после отклика ставим my_bid, чтобы кнопка
+// «Откликнуться» не мигала в оверлее до прихода свежей ленты)
+function syncTaskDetailPatch(taskId, patch) {
+  const openId = store.state.openTaskDetailId;
+  const snapshot = store.state.openTaskDetailTask;
+  if (openId == null || Number(openId) !== Number(taskId) || !snapshot) return;
+  store.setState({ openTaskDetailTask: { ...snapshot, ...patch } }, { silent: true });
 }
 
 // --- Data Loaders ---
@@ -245,12 +307,34 @@ function countMyBidsActive(state) {
   }).length;
 }
 
-function cabinetSection(title, cardsHtml, emptyText) {
+// Группа статусов кабинета; tone (success|warning|neutral|danger) задаёт цветную
+// полупрозрачную панель и чип в заголовке, без tone — обычная секция
+function cabinetSection(title, cardsHtml, emptyText, tone = "") {
+  const heading = tone
+    ? `<span class="tag cabinet-status-chip--${tone}">${escapeHtml(title)}</span>`
+    : escapeHtml(title);
+  const panelClass = tone ? ` cabinet-status-section cabinet-status--${tone}` : "";
   return `
-    <div class="cabinet-section">
-      <h4 class="cabinet-section-title">${escapeHtml(title)}</h4>
+    <div class="cabinet-section${panelClass}">
+      <h4 class="cabinet-section-title">${heading}</h4>
       ${cardsHtml || `<p class="cabinet-section-empty">${escapeHtml(emptyText)}</p>`}
     </div>
+  `;
+}
+
+// Спойлер кабинета: нативный details/summary; открытость хранится в state.cabinetSpoilers,
+// чтобы переживать полные re-render'ы (как cabinetOpenCard для flip-карточек)
+function cabinetSpoilerHtml(state, key, labelHtml, actionsHtml, contentHtml) {
+  const isOpen = Boolean(state.cabinetSpoilers && state.cabinetSpoilers[key]);
+  return `
+    <details class="cabinet-spoiler" data-spoiler-key="${key}"${isOpen ? " open" : ""}>
+      <summary>
+        <span class="cabinet-spoiler-arrow" aria-hidden="true"></span>
+        <span class="cabinet-spoiler-label" role="heading" aria-level="4">${labelHtml}</span>
+        ${actionsHtml}
+      </summary>
+      <div class="cabinet-spoiler-body">${contentHtml}</div>
+    </details>
   `;
 }
 
@@ -304,10 +388,10 @@ function renderMyBidsSections(state) {
       : "";
 
   return `
-    ${cabinetSection(`В работе (${groups.active.length})`, renderGroup(groups.active), "Нет заказов в работе")}
-    ${cabinetSection(`Ожидают ответа (${groups.waiting.length})`, renderGroup(groups.waiting), "Нет откликов, ожидающих решения заказчика")}
-    ${cabinetSection(`Завершенные (${groups.completed.length})`, renderGroup(groups.completed), "Нет завершенных заказов")}
-    ${cabinetSection(`Отмененные (${groups.canceled.length})`, renderGroup(groups.canceled), "Нет отмененных заказов")}
+    ${cabinetSection(`В работе (${groups.active.length})`, renderGroup(groups.active), "Нет заказов в работе", "success")}
+    ${cabinetSection(`Ожидают ответа (${groups.waiting.length})`, renderGroup(groups.waiting), "Нет откликов, ожидающих решения заказчика", "warning")}
+    ${cabinetSection(`Завершенные (${groups.completed.length})`, renderGroup(groups.completed), "Нет завершенных заказов", "neutral")}
+    ${cabinetSection(`Отмененные (${groups.canceled.length})`, renderGroup(groups.canceled), "Нет отмененных заказов", "danger")}
     ${truncateHtml(bids.length, state.myBidsTotal || bids.length)}
   `;
 }
@@ -326,10 +410,10 @@ function renderMyTasksSections(state) {
       : "";
 
   return `
-    ${cabinetSection(`В работе (${byStatus(["in_progress", "pending_completion"]).length})`, cards(byStatus(["in_progress", "pending_completion"])), "Нет заказов в работе")}
-    ${cabinetSection(`Открытые (${byStatus(["open"]).length})`, cards(byStatus(["open"])), "Нет открытых заказов")}
-    ${cabinetSection(`Завершенные (${byStatus(["completed"]).length})`, cards(byStatus(["completed"])), "Нет завершенных заказов")}
-    ${cabinetSection(`Отмененные (${byStatus(["canceled"]).length})`, cards(byStatus(["canceled"])), "Нет отмененных заказов")}
+    ${cabinetSection(`В работе (${byStatus(["in_progress", "pending_completion"]).length})`, cards(byStatus(["in_progress", "pending_completion"])), "Нет заказов в работе", "success")}
+    ${cabinetSection(`Открытые (${byStatus(["open"]).length})`, cards(byStatus(["open"])), "Нет открытых заказов", "warning")}
+    ${cabinetSection(`Завершенные (${byStatus(["completed"]).length})`, cards(byStatus(["completed"])), "Нет завершенных заказов", "neutral")}
+    ${cabinetSection(`Отмененные (${byStatus(["canceled"]).length})`, cards(byStatus(["canceled"])), "Нет отмененных заказов", "danger")}
     ${truncateHtml(tasks.length, state.myTasksTotal || tasks.length)}
   `;
 }
@@ -466,21 +550,16 @@ function renderCabinet(state) {
           : ""
       }
     </form>
-    <div class="cabinet-section">
-      <div class="cabinet-section-title" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-        <h4 style="margin:0;">Мои анкеты и услуги (${activeCount} из 3)</h4>
-        ${
-          p
-            ? `<button class="btn btn-primary btn-sm" id="btnAddService" ${activeCount >= 3 ? "disabled" : ""}>+ Добавить услугу</button>`
-            : ""
-        }
-      </div>
-      ${servicesHtml}
-    </div>
-    <div class="cabinet-section">
-      <h4 class="cabinet-section-title">Мои отклики</h4>
-      ${renderMyBidsSections(state)}
-    </div>
+    ${cabinetSpoilerHtml(
+      state,
+      "executorServices",
+      `Мои анкеты и услуги (${activeCount} из 3)`,
+      p
+        ? `<button class="btn btn-primary btn-sm" id="btnAddService" ${activeCount >= 3 ? "disabled" : ""}>+ Добавить услугу</button>`
+        : "",
+      servicesHtml
+    )}
+    ${cabinetSpoilerHtml(state, "executorBids", `Мои отклики`, "", renderMyBidsSections(state))}
   `;
 
   const customerBodyHtml = `
@@ -489,7 +568,13 @@ function renderCabinet(state) {
         Отзывы исполнителей (${customerReviewsCountOf(state)})
       </button>
     </div>
-    ${renderMyTasksSections(state)}
+    ${cabinetSpoilerHtml(
+      state,
+      "customerTasks",
+      `Мои заказы (${state.myTasksTotal || (state.myTasks || []).length})`,
+      "",
+      renderMyTasksSections(state)
+    )}
   `;
 
   return `
@@ -614,16 +699,28 @@ function flipCardClose(card) {
   }, FLIP_DURATION_MS);
 }
 
-// При resize перевёрнутая карточка пересчитывает высоту оборота (особенно переход через 640px)
-window.addEventListener("resize", () => {
+// Пересчёт inline-высоты перевёрнутой карточки под текущий контент оборота (без анимации).
+// Вызывается при resize окна и при раскрытии/закрытии спойлеров на обороте
+function syncFlippedCardHeight() {
   const card = document.querySelector(".cabinet-flip.is-flipped");
   if (!card) return;
   const inner = card.querySelector(".cabinet-flip-inner");
   const back = card.querySelector(".cabinet-flip-face--back");
   inner.classList.add("no-anim");
-  inner.style.height = `${back.offsetHeight}px`;
-  requestAnimationFrame(() => inner.classList.remove("no-anim"));
-});
+  // toggle срабатывает асинхронно, и Chrome может применить скрытие контента закрытого
+  // details лишь к следующему кадру, поэтому меряем в двух кадрах подряд; no-anim снимаем
+  // ещё через кадр (как в restoreCabinetFlip — снятие в кадре смены высоты запускает анимацию)
+  requestAnimationFrame(() => {
+    inner.style.height = `${back.offsetHeight}px`;
+    requestAnimationFrame(() => {
+      inner.style.height = `${back.offsetHeight}px`;
+      requestAnimationFrame(() => inner.classList.remove("no-anim"));
+    });
+  });
+}
+
+// При resize перевёрнутая карточка пересчитывает высоту оборота (особенно переход через 640px)
+window.addEventListener("resize", syncFlippedCardHeight);
 
 // Восстановление высоты перевёрнутой карточки после полного re-render
 // (классы .is-flipped/.has-open и aria-expanded уже выставлены при рендере) — без анимации
@@ -649,6 +746,18 @@ function renderGrid(state) {
     grid.innerHTML = renderCabinet(state);
     // Перевёрнутую карточку восстанавливаем без повтора анимации (классы уже из состояния)
     restoreCabinetFlip(state);
+    // Спойлеры: toggle не всплывает, поэтому вешаем на каждый details после рендера.
+    // В store пишем «тихо» (без re-render), высоту перевёрнутой карточки пересчитываем напрямую
+    grid.querySelectorAll("details.cabinet-spoiler[data-spoiler-key]").forEach((spoiler) => {
+      spoiler.addEventListener("toggle", () => {
+        const key = spoiler.dataset.spoilerKey;
+        store.setState(
+          { cabinetSpoilers: { ...store.state.cabinetSpoilers, [key]: spoiler.open } },
+          { silent: true }
+        );
+        syncFlippedCardHeight();
+      });
+    });
     const profileForm = document.getElementById("cabinetProfileForm");
     if (profileForm) {
       profileForm.addEventListener("submit", async (e) => {
@@ -700,11 +809,41 @@ function renderGrid(state) {
   }
 
   if (state.activeTab === "tasks") {
-    if (!state.tasks.length) {
+    // Детальная карточка: только живая копия ленты или снапшот (после мутации
+    // задача обычно покидает фильтр ленты). findTask здесь нельзя — его fallback
+    // может вернуть протухшую копию из myTasks/myBids, и отменённый заказ
+    // «воскреснет» в оверлее со старым статусом. Нет ни того, ни другого —
+    // тихо сбрасываем, чтобы оверлей не завис над пустой лентой.
+    let overlayHtml = "";
+    if (state.openTaskDetailId != null) {
+      const detailTask =
+        (state.tasks || []).find((t) => t.id === Number(state.openTaskDetailId)) ||
+        state.openTaskDetailTask;
+      if (detailTask) {
+        overlayHtml = renderTaskDetailOverlay(detailTask, state.user);
+      } else {
+        store.setState({ openTaskDetailId: null, openTaskDetailTask: null }, { silent: true });
+      }
+    }
+    if (!state.tasks.length && !overlayHtml) {
       grid.innerHTML = `<div class="empty-state">Заказов по выбранным фильтрам пока нет</div>`;
       return;
     }
-    grid.innerHTML = state.tasks.map((t) => renderTaskCard(t, state.user)).join("");
+    // Превью рендерим и поверх пустого стейта: после отмены/завершения задача
+    // может покинуть выборку фильтра, но оверлей обязан остаться со свежими данными
+    const cardsHtml = state.tasks.length
+      ? state.tasks.map((t) => renderTaskPreviewCard(t)).join("")
+      : `<div class="empty-state">Заказов по выбранным фильтрам пока нет</div>`;
+    grid.innerHTML = cardsHtml + overlayHtml;
+    // Клик по фону (мимо карточки и кнопок) закрывает оверлей
+    const detailOverlay = grid.querySelector(".task-detail-overlay");
+    if (detailOverlay) {
+      detailOverlay.addEventListener("click", (e) => {
+        if (e.target === detailOverlay) {
+          closeTaskDetail();
+        }
+      });
+    }
   } else {
     if (!state.masters.length) {
       grid.innerHTML = `<div class="empty-state">Анкет услуг по выбранным фильтрам пока нет</div>`;
@@ -751,6 +890,12 @@ window.addEventListener("hashchange", () => {
 store.subscribe((state) => {
   renderNavbar(state);
   renderGrid(state);
+  // Пока открыта полноэкранная детальная карточка, фон не скроллится под фокусом;
+  // класс снимается в тех же путих (logout, смена вкладки, сброс оверлея)
+  document.body.classList.toggle(
+    "task-detail-open",
+    Boolean(document.querySelector(".task-detail-overlay"))
+  );
   syncTabHash(state);
 });
 
@@ -1412,21 +1557,26 @@ function openAccountSettingsModal() {
     </section>
 
     <section class="account-settings-section">
-      <h4>Смена пароля</h4>
-      <form id="accountPasswordForm">
-        <div class="form-group">
-          <label>Email</label>
-          <div class="email-code-row">
-            <input class="input" type="email" name="email" value="${escapeHtml(u.email || "")}" readonly tabindex="-1" />
-            <button class="btn btn-secondary" id="sendPasswordCodeBtn" type="button">Отправить код</button>
+      <details class="cabinet-spoiler account-settings-spoiler">
+        <summary>
+          <span class="cabinet-spoiler-arrow" aria-hidden="true"></span>
+          <span class="cabinet-spoiler-label" role="heading" aria-level="4">Смена пароля</span>
+        </summary>
+        <form id="accountPasswordForm">
+          <div class="form-group">
+            <label>Email</label>
+            <div class="email-code-row">
+              <input class="input" type="email" name="email" value="${escapeHtml(u.email || "")}" readonly tabindex="-1" />
+              <button class="btn btn-secondary" id="sendPasswordCodeBtn" type="button">Отправить код</button>
+            </div>
+            <div id="passwordCodeStatus" class="form-hint"></div>
           </div>
-          <div id="passwordCodeStatus" class="form-hint"></div>
-        </div>
-        <div class="form-group"><label>Код из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
-        <div class="form-group"><label>Новый пароль (от 8 символов)</label><input class="input" type="password" name="new_password" minlength="8" required /></div>
-        <div class="form-group"><label>Подтверждение пароля</label><input class="input" type="password" name="new_password_confirm" minlength="8" required /></div>
-        <button class="btn btn-primary" style="width:100%" type="submit">Сменить пароль</button>
-      </form>
+          <div class="form-group"><label>Код из письма</label><input class="input" name="code" inputmode="numeric" maxlength="6" pattern="\\d{6}" placeholder="6 цифр" required /></div>
+          <div class="form-group"><label>Новый пароль (от 8 символов)</label><input class="input" type="password" name="new_password" minlength="8" required /></div>
+          <div class="form-group"><label>Подтверждение пароля</label><input class="input" type="password" name="new_password_confirm" minlength="8" required /></div>
+          <button class="btn btn-primary" style="width:100%" type="submit">Сменить пароль</button>
+        </form>
+      </details>
     </section>
   `,
     { onClose: () => activeClearTimer?.() }
@@ -1707,36 +1857,49 @@ function openTaskFormModal(existingTask = null) {
 
     try {
       if (isEdit) {
-        await api.updateTask(existingTask.id, payload);
-        let deletedAny = false;
+        const updated = await api.updateTask(existingTask.id, payload);
+        syncTaskDetailSnapshot(updated);
+        const deletedIds = [];
+        let uploadedPhotos = [];
         try {
           for (const photoId of markedForDeleteIds) {
             await api.deleteTaskPhoto(existingTask.id, photoId);
-            deletedAny = true;
+            deletedIds.push(photoId);
           }
           if (pendingFiles.length > 0) {
-            await api.uploadTaskPhotos(
+            uploadedPhotos = await api.uploadTaskPhotos(
               existingTask.id,
               pendingFiles.map((item) => item.file)
             );
           }
           showToast("Объявление обновлено!", "success");
         } catch (photoErr) {
+          // Частичный успех фиксируем в снапшоте best-effort: что успело
+          // удалиться — удалено; при падении загрузки новых фото не добавляем
+          syncTaskDetailPhotos(existingTask.id, {
+            removedIds: deletedIds,
+            addedPhotos: uploadedPhotos,
+          });
           if (photoErr?.status === 403) {
             modal.close();
             await handleForbiddenSync(photoErr);
           } else {
-            if (deletedAny) {
+            if (deletedIds.length) {
               await loadData();
             }
             modal.close();
-            if (!deletedAny) {
+            if (!deletedIds.length) {
               loadData();
             }
           }
           showToast(`Объявление сохранено, но ошибка с фото: ${formatApiError(photoErr)}`, "error");
           return;
         }
+        // Фото в снапшоте детальной карточки держим актуальными
+        syncTaskDetailPhotos(existingTask.id, {
+          removedIds: deletedIds,
+          addedPhotos: uploadedPhotos,
+        });
       } else {
         const created = await api.createTask(payload);
         if (pendingFiles.length > 0) {
@@ -1780,14 +1943,17 @@ function openTaskFormModal(existingTask = null) {
   });
 }
 
-function openTaskPhotosModal(taskId) {
-  const task = findTask(taskId);
+function openTaskPhotosModal(taskId, fallbackTask = null, startIndex = 0) {
+  // fallbackTask: задача из снапшота детальной карточки, когда она покинула
+  // списки после мутации (например, отмена при фильтре «Открытые»)
+  const task = findTask(taskId) || fallbackTask;
   if (!task || !Array.isArray(task.photos) || task.photos.length === 0) {
     return;
   }
 
-  let currentIndex = 0;
   const photos = task.photos;
+  const requestedIndex = Number(startIndex) || 0;
+  let currentIndex = Math.max(0, Math.min(requestedIndex, photos.length - 1));
 
   const renderGallery = () => {
     const active = photos[currentIndex];
@@ -2211,6 +2377,7 @@ async function openBidModal(taskId, taskTitle, triggerBtn = null) {
         proposed_price: rawPrice !== "" ? Number(rawPrice) : null,
         comment: (fd.get("comment") || "").trim(),
       });
+      syncTaskDetailPatch(taskId, { my_bid: true });
       modal.close();
       showToast("Отклик отправлен заказчику!", "success");
       loadData(); // обновит ленту: task.my_bid=true скроет кнопку «Откликнуться»
@@ -2283,7 +2450,8 @@ async function openViewBidsModal(taskId) {
           return;
         }
         try {
-          await api.assignMaster(btn.dataset.assignTask, btn.dataset.assignMaster);
+          const updated = await api.assignMaster(btn.dataset.assignTask, btn.dataset.assignMaster);
+          syncTaskDetailSnapshot(updated);
           modal.close();
           showToast("Исполнитель назначен! Задача переведена в статус «В работе».", "success");
           loadData();
@@ -2333,10 +2501,12 @@ function openReviewFormModal(taskId, existingReview = null) {
 
     try {
       if (isEdit) {
-        await api.updateReview(existingReview.id, payload);
+        const updated = await api.updateReview(existingReview.id, payload);
+        syncTaskDetailReview(taskId, "my_review", updated);
         showToast("Отзыв обновлён!", "success");
       } else {
-        await api.createReview(taskId, payload);
+        const created = await api.createReview(taskId, payload);
+        syncTaskDetailReview(taskId, "my_review", created);
         showToast("Отзыв опубликован!", "success");
       }
       modal.close();
@@ -2393,10 +2563,12 @@ function openCustomerReviewFormModal(taskId, existingReview = null) {
 
     try {
       if (isEdit) {
-        await api.updateCustomerReview(existingReview.id, payload);
+        const updated = await api.updateCustomerReview(existingReview.id, payload);
+        syncTaskDetailReview(taskId, "my_customer_review", updated);
         showToast("Отзыв о заказчике обновлён!", "success");
       } else {
-        await api.createCustomerReview(taskId, payload);
+        const created = await api.createCustomerReview(taskId, payload);
+        syncTaskDetailReview(taskId, "my_customer_review", created);
         showToast("Отзыв о заказчике опубликован!", "success");
       }
       modal.close();
@@ -2508,6 +2680,8 @@ document.addEventListener("click", async (e) => {
     store.setState({ activeTab: "cabinet" });
     loadData();
   } else if (target.id === "btnAddService") {
+    // Кнопка живёт в <summary> спойлера: отменяем нативный toggle, чтобы клик не сворачивал его
+    e.preventDefault();
     openServiceFormModal();
   } else if (target.id === "btnDeleteMyProfile") {
     if (!(await confirmAction("Вы уверены, что хотите удалить свою анкету исполнителя?", { confirmText: "Удалить" }))) {
@@ -2577,6 +2751,7 @@ document.addEventListener("click", async (e) => {
     }
     try {
       await api.deleteCustomerReview(target.dataset.reviewId);
+      clearTaskDetailReview("my_customer_review", target.dataset.reviewId);
       showToast("Отзыв о заказчике удалён");
       store.setState({ myCustomerReviews: null });
       if (reopenUserId) {
@@ -2656,8 +2831,24 @@ document.addEventListener("click", async (e) => {
       }
       showToast(formatApiError(err), "error");
     }
+  } else if (target.dataset.action === "open-task-detail") {
+    const taskId = Number(target.dataset.taskId);
+    const task = findTask(taskId);
+    if (!task) return;
+    store.setState({ openTaskDetailId: taskId, openTaskDetailTask: task });
+    // setState синхронно перерисовывает grid — кнопка «← Назад» уже в DOM
+    document.getElementById("taskDetailBackBtn")?.focus();
+  } else if (target.dataset.action === "close-task-detail") {
+    closeTaskDetail();
   } else if (target.dataset.action === "view-task-photos") {
-    openTaskPhotosModal(target.dataset.taskId);
+    // Миниатюра детальной карточки: если задача покинула списки, фото берём из
+    // снапшота; data-photo-idx открывает галерею на нажатой миниатюре
+    const photoTaskId = Number(target.dataset.taskId);
+    const fromSnapshot =
+      store.state.openTaskDetailId != null && photoTaskId === Number(store.state.openTaskDetailId)
+        ? store.state.openTaskDetailTask
+        : null;
+    openTaskPhotosModal(photoTaskId, fromSnapshot, target.dataset.photoIdx);
   } else if (target.dataset.action === "open-bid") {
     openBidModal(target.dataset.taskId, target.dataset.taskTitle, target);
   } else if (target.dataset.action === "view-bids") {
@@ -2680,6 +2871,10 @@ document.addEventListener("click", async (e) => {
     }
     try {
       await api.deleteTask(taskId);
+      // Удалённый заказ не существует — детальная карточка закрывается (п.4.3 ТЗ)
+      if (Number(store.state.openTaskDetailId) === taskId) {
+        closeTaskDetail();
+      }
       showToast("Объявление удалено", "success");
       loadData();
     } catch (err) {
@@ -2688,7 +2883,8 @@ document.addEventListener("click", async (e) => {
     }
   } else if (target.dataset.action === "mark-completed") {
     try {
-      await api.markTaskCompleted(target.dataset.taskId);
+      const updated = await api.markTaskCompleted(target.dataset.taskId);
+      syncTaskDetailSnapshot(updated);
       showToast("Задача отмечена выполненной! Ожидается подтверждение заказчика.", "success");
       loadData();
     } catch (err) {
@@ -2696,7 +2892,8 @@ document.addEventListener("click", async (e) => {
     }
   } else if (target.dataset.action === "complete-task") {
     try {
-      await api.completeTask(target.dataset.taskId);
+      const updated = await api.completeTask(target.dataset.taskId);
+      syncTaskDetailSnapshot(updated);
       showToast("Задача успешно завершена!", "success");
       loadData();
     } catch (err) {
@@ -2713,7 +2910,8 @@ document.addEventListener("click", async (e) => {
       return;
     }
     try {
-      await api.cancelTask(taskId);
+      const updated = await api.cancelTask(taskId);
+      syncTaskDetailSnapshot(updated);
       showToast("Задача отменена");
       loadData();
     } catch (err) {
@@ -2739,6 +2937,7 @@ document.addEventListener("click", async (e) => {
     }
     try {
       await api.deleteReview(target.dataset.reviewId);
+      clearTaskDetailReview("my_review", target.dataset.reviewId);
       showToast("Отзыв удалён");
       if (profileId) {
         await openMasterProfileModal(profileId);
@@ -2771,6 +2970,35 @@ document.addEventListener("click", async (e) => {
       await handleForbiddenSync(err);
       showToast(formatApiError(err), "error");
     }
+  }
+});
+
+// Esc закрывает детальную карточку, Tab не выпускает фокус из оверлея
+// (честный aria-modal: фон недоступен с клавиатуры). При открытой модалке
+// оверлей не трогаем — модалка лежит поверх, и работать надо было бы с ней.
+document.addEventListener("keydown", (e) => {
+  const overlay = document.querySelector(".task-detail-overlay");
+  if (!overlay) return;
+  const modalOpen = !document.getElementById("modalBackdrop").classList.contains("hidden");
+  if (modalOpen) return;
+  if (e.key === "Escape") {
+    closeTaskDetail();
+    return;
+  }
+  if (e.key !== "Tab") return;
+  const focusables = Array.from(
+    overlay.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")
+  ).filter((el) => !el.disabled && el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const inside = overlay.contains(document.activeElement);
+  if (e.shiftKey && (!inside || document.activeElement === first)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+    e.preventDefault();
+    first.focus();
   }
 });
 
